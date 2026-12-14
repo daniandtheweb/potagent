@@ -109,6 +109,7 @@ Thank you to all the contributors!
    <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=daniandtheweb/potagent&type=date&legend=top-left" />
  </picture>
 </a>
+
 ## License
 
 AGPL-3.0-only — see [LICENSE.md](LICENSE.md).
