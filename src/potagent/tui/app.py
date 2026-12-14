@@ -37,7 +37,7 @@ from potagent.ui.ansi import (
     copy_to_clipboard,
     truncate_display,
 )
-from potagent.ui.banner import render_banner
+from potagent.ui.banner import render_banner, render_duomo_vecchio_icon
 from potagent.ui.input import TerminalError, _raw_input_mode, read_key
 from potagent.ui.prompt import CompletionItem, PromptBuffer, PromptFooter
 from potagent.ui.selection import RowMeta, Selection
@@ -325,6 +325,7 @@ class InlineTUI:
             version=__version__,
             server_url=self.config.server_url,
             server_label=self.server.display_label,
+            icon=render_duomo_vecchio_icon(use_color=self._use_color),
             use_color=self._use_color,
         )
         self._append_chat(*banner_lines)
