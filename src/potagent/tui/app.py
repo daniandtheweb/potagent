@@ -154,6 +154,10 @@ class InlineTUI:
         self._streaming_text = ""
         self._streaming_thinking_collapsed = config.collapse_thinking
         self._scroll_offset = 0
+        # Scrolled up, the text the view stays on while the chat grows, and
+        # whether it has grown below the view since the view left the bottom
+        self._scroll_anchor: tui_view.ScrollAnchor | None = None
+        self._new_output_below = False
         self._status_note: str | None = None
         self._hint_notice: str | None = None
         self._last_ctrl_c_time = 0.0
@@ -228,11 +232,9 @@ class InlineTUI:
     def _append_chat(self, *lines: str) -> None:
         for line in lines:
             self._chat_entries.append(ChatEntry(kind="normal", text=line))
-        self._scroll_offset = 0
 
     def _append_stats(self, text: str) -> None:
         self._chat_entries.append(ChatEntry(kind="stats", text=text))
-        self._scroll_offset = 0
 
     def _append_user(self, text: str) -> None:
         self._chat_entries.append(ChatEntry(kind="user", text=text))
@@ -245,13 +247,11 @@ class InlineTUI:
         self._chat_entries.append(
             ChatEntry(kind="thinking", text=text, entry_id=eid, collapsed=collapsed)
         )
-        self._scroll_offset = 0
 
     def _append_assistant(self, text: str) -> int:
         eid = self._next_entry_id
         self._next_entry_id += 1
         self._chat_entries.append(ChatEntry(kind="assistant", text=text, entry_id=eid))
-        self._scroll_offset = 0
         return eid
 
     def _append_tool(
@@ -274,7 +274,6 @@ class InlineTUI:
             tool_status=status,
         )
         self._chat_entries.append(entry)
-        self._scroll_offset = 0
         return entry
 
     def _append_context(
@@ -290,7 +289,6 @@ class InlineTUI:
             title=title,
         )
         self._chat_entries.append(entry)
-        self._scroll_offset = 0
         return entry
 
     def _is_block_copied(self, bid: str, now: float) -> bool:
@@ -612,6 +610,8 @@ class InlineTUI:
         poll_stdin: bool,
     ) -> bool:
         self._prompt.push_history(submitted)
+        # Something sent goes back to the live end of the chat
+        self._scroll_offset = 0
         if submitted.startswith("/"):
             return self._handle_slash(submitted, next_key, poll_stdin=poll_stdin)
         if self._loading_model is not None:

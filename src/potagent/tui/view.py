@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import time
-from dataclasses import replace
+from collections.abc import Iterator
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 from potagent.agent import implicit_system_prompt as agent_implicit_system_prompt
@@ -384,20 +385,46 @@ def expand_chat_lines(
     to fill that many rows: a frame shows the bottom of the chat, so the
     entries above it need not be rendered.
     """
+    chunks: list[_Chunk] = []
+    collected = 0
+    for chunk in _iter_chat_chunks(tui, cols):
+        if chunks and max_rows is not None and collected >= max_rows:
+            break
+        chunks.append(chunk)
+        collected += len(chunk[1])
+    return _join_chunks(chunks)
+
+
+# An entry's index in the chat (the streaming tail comes after the last
+# one), and its rendered rows
+_Chunk = tuple[int, list[str], list[RowMeta]]
+
+
+@dataclass(frozen=True, slots=True)
+class ScrollAnchor:
+    """Where the last row of a scrolled-up view is, to keep it on its text."""
+
+    # The entry that row is in (the streaming tail after the last entry)
+    entry_idx: int
+    # The rows of that entry down to and including the last row of the view
+    rows_down: int
+    # The scroll offset the frame was drawn at
+    offset: int
+
+
+def _iter_chat_chunks(tui: InlineTUI, cols: int) -> Iterator[_Chunk]:
+    """Render the streaming tail, then the chat entries, newest first."""
     wrap_w = max(1, cols - CHAT_LEFT_PAD)
     tail_lines: list[str] = []
     tail_meta: list[RowMeta] = []
     _render_streaming_tail(tui, cols, wrap_w, tail_lines, tail_meta)
+    yield len(tui._chat_entries), tail_lines, tail_meta
 
-    # Newest first, put back in reading order at the end
-    chunks = [(tail_lines, tail_meta)]
-    collected = len(tail_lines)
     # Going up, the first assistant entry of a turn is its last one. It
     # carries the marker, unless the reply being streamed comes after it.
     seen_assistant = bool(tui._streaming_text)
-    for entry in reversed(tui._chat_entries):
-        if max_rows is not None and collected >= max_rows:
-            break
+    for idx in range(len(tui._chat_entries) - 1, -1, -1):
+        entry = tui._chat_entries[idx]
         e_lines, e_meta = _render_chat_entry(tui, entry, cols, wrap_w)
         if entry.kind == "user":
             seen_assistant = False
@@ -405,15 +432,74 @@ def expand_chat_lines(
             if not seen_assistant:
                 _stamp_assistant_marker(tui, e_lines)
             seen_assistant = True
-        chunks.append((e_lines, e_meta))
-        collected += len(e_lines)
+        yield idx, e_lines, e_meta
 
+
+def _join_chunks(chunks: list[_Chunk]) -> tuple[list[str], list[RowMeta]]:
+    """Put chunks gathered newest first back in reading order."""
     expanded: list[str] = []
     meta: list[RowMeta] = []
-    for c_lines, c_meta in reversed(chunks):
+    for _idx, c_lines, c_meta in reversed(chunks):
         expanded.extend(c_lines)
         meta.extend(c_meta)
     return expanded, meta
+
+
+def _expand_anchored_chat(
+    tui: InlineTUI, cols: int, chat_height: int
+) -> tuple[list[str], list[RowMeta], list[_Chunk]]:
+    """
+    Expand the chat for a frame. Scrolled up, the view stays on the text it
+    showed: rows added below it (a reply being streamed, new entries) raise
+    the scroll offset by as many rows instead of pushing that text up.
+    """
+    anchor = tui._scroll_anchor if tui._scroll_offset > 0 else None
+    if anchor is not None and anchor.entry_idx > len(tui._chat_entries):
+        anchor = None
+    rows_down = 0
+    if anchor is not None:
+        # Scrolled by the user since: the bottom of the view moved as much
+        rows_down = anchor.rows_down - (tui._scroll_offset - anchor.offset)
+    wanted = tui._scroll_offset + chat_height
+    chunks: list[_Chunk] = []
+    collected = 0
+    for chunk in _iter_chat_chunks(tui, cols):
+        idx = chunk[0]
+        if (
+            chunks
+            and collected >= wanted
+            and (anchor is None or idx < anchor.entry_idx)
+        ):
+            break
+        chunks.append(chunk)
+        collected += len(chunk[1])
+        if anchor is not None and idx == anchor.entry_idx:
+            # collected: the rows from the top of the anchor entry down
+            new_offset = max(0, collected - rows_down)
+            grown = new_offset - tui._scroll_offset
+            if grown > 0:
+                tui._new_output_below = True
+            if tui._select_anchor is not None:
+                tui._select_anchor += grown
+            tui._scroll_offset = new_offset
+            wanted = new_offset + chat_height
+    lines, meta = _join_chunks(chunks)
+    return lines, meta, chunks
+
+
+def _record_scroll_anchor(tui: InlineTUI, chunks: list[_Chunk], total: int) -> None:
+    """Remember which entry the last row of the view is in, and how far down."""
+    tui._scroll_anchor = None
+    if tui._scroll_offset <= 0:
+        tui._new_output_below = False
+        return
+    end = total - tui._scroll_offset
+    start = total
+    for idx, c_lines, _c_meta in chunks:
+        start -= len(c_lines)
+        if start < end <= start + len(c_lines):
+            tui._scroll_anchor = ScrollAnchor(idx, end - start, tui._scroll_offset)
+            return
 
 
 def _recent_sessions(tui: InlineTUI) -> list[SessionSummary]:
@@ -504,7 +590,8 @@ def _footer_notice(tui: InlineTUI) -> str:
     ):
         notice_parts.append(f"tree:#{tui._tree.current_id}")
     if tui._scroll_offset > 0:
-        notice_parts.append(f"↑{tui._scroll_offset} (Ctrl+End)")
+        new_output = " • new output" if tui._new_output_below else ""
+        notice_parts.append(f"↑{tui._scroll_offset}{new_output} (Ctrl+End)")
     if tui._status_note:
         notice_parts.append(tui._status_note)
     elif tui._hint_notice:
@@ -545,9 +632,10 @@ def render_frame(
     with tui._render_lock:
         cols, rows = tui._get_size()
         chat_height = max(0, max(1, rows) - len(bottom_lines))
+        chunks: list[_Chunk] = []
         if chat_height:
-            wrapped_chat, chat_meta = expand_chat_lines(
-                tui, cols, max_rows=tui._scroll_offset + chat_height
+            wrapped_chat, chat_meta, chunks = _expand_anchored_chat(
+                tui, cols, chat_height
             )
         else:
             wrapped_chat, chat_meta = [], []
@@ -574,6 +662,7 @@ def render_frame(
             chat_meta=chat_meta,
         )
         tui._scroll_offset = offset
+        _record_scroll_anchor(tui, chunks, len(wrapped_chat))
         tui._last_frame_plain = plain_rows
         tui._last_frame_meta = frame_meta
         tui.out.write(frame)

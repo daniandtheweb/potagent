@@ -498,6 +498,53 @@ def test_lazy_bottom_up_viewport_renders_only_visible_tail(
         assert any("only one" in ln for ln in tui._last_frame_plain)
 
 
+def test_scrolled_up_view_stays_put_while_reply_streams() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 20),
+            clipboard_fn=lambda _t: None,
+        )
+        for idx in range(30):
+            tui._append_chat(f"history {idx}")
+        tui._streaming_text = "\n\n".join(f"live {i}" for i in range(5))
+        tui._draw_prompt()
+
+        # Scrolled up, new streamed rows and new entries leave the view alone.
+        tui._scroll_lines(6)
+        tui._draw_prompt()
+        chat_rows = tui._chat_height
+        before = tui._last_frame_plain[:chat_rows]
+        tui._streaming_text += "".join(f"\n\nlive {i}" for i in range(5, 12))
+        tui._draw_prompt()
+        assert tui._last_frame_plain[:chat_rows] == before
+        tui._append_assistant(tui._streaming_text)
+        tui._streaming_text = ""
+        tui._append_tool(name="read_file", args_raw="{}", status="running")
+        tui._draw_prompt()
+        assert tui._last_frame_plain[:chat_rows] == before
+        assert tui._scroll_offset > 6
+
+        # Scrolling still moves from where the view is.
+        tui._scroll_lines(-3)
+        tui._draw_prompt()
+        assert tui._last_frame_plain[: chat_rows - 3] == before[3:]
+
+        # At the live end, the view follows what is streamed.
+        tui._handle_nav_key("ctrl+end")
+        tui._streaming_text = "newest words"
+        tui._draw_prompt()
+        assert tui._scroll_offset == 0
+        assert any("newest words" in ln for ln in tui._last_frame_plain)
+
+
 def test_finished_tool_output_shows_its_end_until_scrolled_up() -> None:
     with _mock_server("single") as (url, _state):
         client = LlamaClient(url)

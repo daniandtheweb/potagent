@@ -52,11 +52,14 @@ from potagent.ui.input import TTYKeyReader
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
 
+# Keys that move the chat, still read while a reply is streamed
+SCROLL_KEYS = ("page_up", "page_down", "ctrl+end")
+
 
 def wait_for_worker(
     tui: InlineTUI, thread: threading.Thread, cancel: StreamCancel
 ) -> None:
-    """Poll stdin while a worker thread runs, handling Esc/Ctrl+C and mouse."""
+    """Poll stdin while a worker thread runs: Esc/Ctrl+C, scroll keys, mouse."""
     reader = tui._tty_reader or TTYKeyReader(sys.stdin.fileno(), tui._resize_flag, None)
     last_spin = time.monotonic()
     while thread.is_alive():
@@ -73,7 +76,13 @@ def wait_for_worker(
                 return
             if kind == "resize":
                 tui._selection = None
-            if kind == "resize" or (kind == "mouse" and tui._handle_mouse(val)):
+            if kind in SCROLL_KEYS:
+                tui._selection = None
+                tui._selecting = False
+                tui._handle_nav_key(kind)
+            if kind in ("resize", *SCROLL_KEYS) or (
+                kind == "mouse" and tui._handle_mouse(val)
+            ):
                 tui._draw_prompt()
                 drawn = True
                 last_spin = time.monotonic()
