@@ -35,8 +35,9 @@ from potagent.providers.llamacpp.thinking import (
 )
 from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, StreamCancel
+from potagent.sessions import TurnProgress
 from potagent.tools.formatting import format_tool_args_preview
-from potagent.tree import ChatEntry, summarize_text
+from potagent.tree import ChatEntry, TreeNode, summarize_turn
 from potagent.tui.attachments import resolve_prompt
 from potagent.tui.mouse import autoscroll_selection
 from potagent.ui.ansi import (
@@ -196,7 +197,7 @@ def _apply_compaction_result(
                     comp_node,
                     chat_entries_delta=tui._chat_entries[entry_start:],
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 tui._append_chat(
                     tui._c(YELLOW, f"[warning] Failed to save session: {exc}"), ""
                 )
@@ -291,6 +292,11 @@ class _StreamTurnRunner:
         self._compacted_in_turn = False
         self._turn_tool_count = 0
         self._last_assistant_text = ""
+        # The prompt's tree node, added when it is sent, and its reply's ID
+        self._user_node: TreeNode | None = None
+        self._reply_id = 0
+        self._last_save = 0.0
+        self._save_warned = False
 
         self._last_draw = 0.0
         self._gen_start: float | None = None
@@ -307,6 +313,11 @@ class _StreamTurnRunner:
         tui._append_user(self.user_text)
         self._msg_start_len = len(tui.messages)
         tui.messages.append({"role": "user", "content": self._user_content})
+        with tui._render_lock:
+            self._user_node, self._reply_id = tui._tree.begin_turn(
+                user_text=self.user_text, model=tui.active_model
+            )
+        self._save_progress()
         self._turn_start = tui._clock_fn()
         tui._status_note = "Generating... (Esc to stop)"
         tui._clear_stream_buffers()
@@ -599,6 +610,11 @@ class _StreamTurnRunner:
             ):
                 if self._handle_event(event):
                     self._on_stream_chunk()
+                if isinstance(event, ToolCallStarted):
+                    # A tool can run for long without events: save before it.
+                    self._save_progress()
+                else:
+                    self._maybe_save_progress()
         except LlamaError as exc:
             self._error = exc
 
@@ -614,21 +630,61 @@ class _StreamTurnRunner:
             tui._clear_stream_buffers()
             return collapsed_thinking
 
+    def _warn_save_failed(self, exc: Exception) -> None:
+        tui = self.tui
+        with tui._render_lock:
+            tui._append_chat(
+                tui._c(YELLOW, f"[warning] Failed to save session: {exc}"), ""
+            )
+
+    def _save_progress(self) -> None:
+        """Back up the turn so far, with the step being streamed, to disk."""
+        tui = self.tui
+        session = tui._session
+        if session is None or self._user_node is None:
+            return
+        self._last_save = time.monotonic()
+        with tui._render_lock:
+            progress = TurnProgress(
+                user_node=self._user_node,
+                reply_id=self._reply_id,
+                messages_delta=tui.messages[self._msg_start_len :],
+                chat_entries_delta=tui._chat_entries[self._turn_entry_start :],
+                next_entry_id=tui._next_entry_id,
+                last_text=self._last_assistant_text,
+                partial_reasoning="".join(self._reasoning_parts),
+                partial_text="".join(self._assistant_parts),
+                thinking_collapsed=tui._streaming_thinking_collapsed,
+                total_tokens=tui.last_total_tokens,
+                model=tui.active_model,
+                tool_count=self._turn_tool_count,
+                messages_snapshot=(
+                    list(tui.messages) if self._compacted_in_turn else None
+                ),
+            )
+        try:
+            session.save_progress(progress)
+        except (OSError, ValueError) as exc:
+            # One warning per turn; the next backup may still succeed.
+            if not self._save_warned:
+                self._save_warned = True
+                self._warn_save_failed(exc)
+
+    def _maybe_save_progress(self) -> None:
+        interval = self.tui.config.checkpoint_interval
+        if interval > 0 and time.monotonic() - self._last_save >= interval:
+            self._save_progress()
+
     def _record_turn_in_tree(self, suffix: str = "") -> None:
         tui = self.tui
-        txt = self._last_assistant_text
-        if txt.strip():
-            summary = summarize_text(txt)
-        elif self._turn_tool_count > 0:
-            n_t = self._turn_tool_count
-            summary = f"({n_t} tool call)" if n_t == 1 else f"({n_t} tool calls)"
-        else:
-            summary = "(empty reply)"
-        if suffix:
-            summary = f"{summary}{suffix}"
+        if self._user_node is None:
+            return
+        summary = summarize_turn(self._last_assistant_text, self._turn_tool_count)
+        summary = f"{summary}{suffix}"
         with tui._render_lock:
-            user_node, assistant_node = tui._tree.record_turn(
-                user_text=self.user_text,
+            assistant_node = tui._tree.finish_turn(
+                self._user_node,
+                self._reply_id,
                 assistant_summary=summary,
                 messages=tui.messages,
                 chat_entries=tui._chat_entries,
@@ -640,7 +696,7 @@ class _StreamTurnRunner:
             if tui._session is not None:
                 try:
                     tui._session.append_turn(
-                        user_node,
+                        self._user_node,
                         assistant_node,
                         messages_delta=tui.messages[self._msg_start_len :],
                         chat_entries_delta=tui._chat_entries[self._turn_entry_start :],
@@ -648,7 +704,7 @@ class _StreamTurnRunner:
                             tui.messages if self._compacted_in_turn else None
                         ),
                     )
-                except OSError as exc:
+                except (OSError, ValueError) as exc:
                     tui._append_chat(
                         tui._c(YELLOW, f"[warning] Failed to save session: {exc}"),
                         "",
@@ -676,8 +732,8 @@ class _StreamTurnRunner:
             eid = tui._append_assistant(rem_text)
         tui._finalize_stream_code_blocks(eid, rem_text)
         tui._append_chat(notice, "")
-        if self._compacted_in_turn or len(tui.messages) > self._msg_start_len + 1:
-            self._record_turn_in_tree(tree_suffix)
+        # Kept even with no reply: the prompt was saved when it was sent.
+        self._record_turn_in_tree(tree_suffix)
 
     def _refresh_router_props(self) -> None:
         tui = self.tui

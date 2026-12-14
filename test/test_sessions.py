@@ -10,6 +10,7 @@ import pytest
 
 from potagent.sessions import (
     SessionRecorder,
+    TurnProgress,
     encode_workspace_dir,
     format_relative_time,
     list_sessions,
@@ -17,7 +18,7 @@ from potagent.sessions import (
     read_session_summary,
     resolve_session_path,
 )
-from potagent.tree import ChatEntry, ConversationTree
+from potagent.tree import ChatEntry, ConversationTree, TreeNode
 
 
 def test_encode_workspace_dir_and_format_relative_time(tmp_path: Path) -> None:
@@ -462,3 +463,202 @@ def test_list_sessions_separates_workspaces_with_colliding_dir_names(
     assert {s.id for s in list_sessions(sessions_dir, all_workspaces=True)} == set(
         ids.values()
     )
+
+
+def _crashed_turn(
+    sessions_dir: Path, ws: Path
+) -> tuple[SessionRecorder, ConversationTree]:
+    """A session with one finished turn and a second one left pending."""
+    tree = ConversationTree()
+    rec = SessionRecorder(sessions_dir=sessions_dir, workspace=ws)
+    u1, a1 = tree.record_turn(
+        user_text="First",
+        assistant_summary="One.",
+        messages=[
+            {"role": "user", "content": "First"},
+            {"role": "assistant", "content": "One."},
+        ],
+        chat_entries=[],
+        next_entry_id=1,
+    )
+    rec.append_turn(
+        u1,
+        a1,
+        messages_delta=[
+            {"role": "user", "content": "First"},
+            {"role": "assistant", "content": "One."},
+        ],
+        chat_entries_delta=[],
+    )
+    u2, reply_id = tree.begin_turn(user_text="Second")
+    reply = TreeNode(
+        id=reply_id,
+        parent_id=u2.id,
+        kind="assistant",
+        summary="Half an ans",
+        created_at=time.time(),
+    )
+    rec.save_pending(
+        u2,
+        reply,
+        messages_delta=[
+            {"role": "user", "content": "Second"},
+            {"role": "assistant", "content": "Half an ans"},
+        ],
+        chat_entries_delta=[ChatEntry(kind="user", text="Second")],
+    )
+    return rec, tree
+
+
+def test_pending_turn_is_recovered_and_committed_on_resume(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    rec, _tree = _crashed_turn(sessions_dir, ws)
+    assert rec.pending_path.is_file()
+
+    # The crashed turn shows up in listings and loads as incomplete.
+    [summary] = list_sessions(sessions_dir, workspace=ws)
+    assert summary.turn_count == 2
+    loaded = load_session(rec.path)
+    cur = loaded.tree.get(loaded.tree.current_id)
+    assert cur is not None
+    assert cur.id == 4
+    assert cur.summary == "Half an ans [incomplete]"
+    assert [m["content"] for m in cur.messages] == [
+        "First",
+        "One.",
+        "Second",
+        "Half an ans",
+    ]
+
+    # Resuming moves the recovered turn into the log before the next turn.
+    resumed = SessionRecorder.from_loaded(loaded, sessions_dir=sessions_dir)
+    u3, a3 = loaded.tree.record_turn(
+        user_text="Third",
+        assistant_summary="Three.",
+        messages=[*cur.messages, {"role": "user", "content": "Third"}],
+        chat_entries=[],
+        next_entry_id=1,
+    )
+    resumed.append_turn(
+        u3,
+        a3,
+        messages_delta=[{"role": "user", "content": "Third"}],
+        chat_entries_delta=[],
+    )
+    assert not resumed.pending_path.exists()
+    again = load_session(rec.path)
+    assert again.summary.turn_count == 3
+    assert again.tree.nodes[5].parent_id == 4
+    assert again.tree.nodes[4].summary == "Half an ans [incomplete]"
+
+
+def test_pending_turn_already_in_log_is_ignored(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    rec, tree = _crashed_turn(sessions_dir, ws)
+    # A crash after the turn was appended but before its backup was removed.
+    u2 = tree.nodes[3]
+    a2 = tree.finish_turn(
+        u2,
+        4,
+        assistant_summary="Full answer.",
+        messages=[],
+        chat_entries=[],
+        next_entry_id=1,
+    )
+    backup = rec.pending_path.read_bytes()
+    rec.append_turn(u2, a2, messages_delta=[], chat_entries_delta=[])
+    rec.pending_path.write_bytes(backup)
+
+    loaded = load_session(rec.path)
+    assert loaded.pending_records == []
+    assert loaded.summary.turn_count == 2
+    assert loaded.tree.nodes[4].summary == "Full answer."
+
+
+def test_session_records_survive_surrogates_and_cut_lines(tmp_path: Path) -> None:
+    sessions_dir = tmp_path / "sessions"
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    lone = chr(0xD83D)
+    tree = ConversationTree()
+    rec = SessionRecorder(sessions_dir=sessions_dir, workspace=ws)
+    msgs = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": f"bad {lone} char"},
+    ]
+    u1, a1 = tree.record_turn(
+        user_text="hi",
+        assistant_summary="bad",
+        messages=msgs,
+        chat_entries=[],
+        next_entry_id=1,
+    )
+    rec.append_turn(u1, a1, messages_delta=msgs, chat_entries_delta=[])
+
+    # A record cut short by a crash must not swallow the next one.
+    with rec.path.open("ab") as fh:
+        fh.write(b'{"type": "node", "id": 9')
+    m2 = [{"role": "user", "content": "next"}, {"role": "assistant", "content": "ok"}]
+    u2, a2 = tree.record_turn(
+        user_text="next",
+        assistant_summary="ok",
+        messages=[*msgs, *m2],
+        chat_entries=[],
+        next_entry_id=1,
+    )
+    rec.append_turn(u2, a2, messages_delta=m2, chat_entries_delta=[])
+
+    loaded = load_session(rec.path)
+    assert loaded.summary.turn_count == 2
+    assert loaded.tree.nodes[2].messages[1]["content"] == f"bad {lone} char"
+    assert loaded.tree.nodes[4].parent_id == 3
+
+
+def test_save_progress_backs_up_a_resumable_conversation(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    tree = ConversationTree()
+    rec = SessionRecorder(sessions_dir=tmp_path / "sessions", workspace=ws)
+    user, reply_id = tree.begin_turn(user_text="Run both")
+    calls = [
+        {
+            "id": c,
+            "type": "function",
+            "function": {"name": "run_shell", "arguments": "{}"},
+        }
+        for c in ("c1", "c2")
+    ]
+    rec.save_progress(
+        TurnProgress(
+            user_node=user,
+            reply_id=reply_id,
+            messages_delta=[
+                {"role": "user", "content": "Run both"},
+                {"role": "assistant", "content": "", "tool_calls": calls},
+                {"role": "tool", "tool_call_id": "c1", "content": "one"},
+            ],
+            chat_entries_delta=[
+                ChatEntry(kind="user", text="Run both"),
+                ChatEntry(kind="tool", text="", entry_id=1, tool_status="running"),
+            ],
+            next_entry_id=2,
+            tool_count=2,
+        )
+    )
+    loaded = load_session(rec.path)
+    cur = loaded.tree.nodes[reply_id]
+    assert cur.summary == "(2 tool calls) [incomplete]"
+    # The call still running gets a placeholder result, so the server accepts it.
+    assert cur.messages[-1] == {
+        "role": "tool",
+        "tool_call_id": "c2",
+        "name": "run_shell",
+        "content": "[interrupted: no result saved]",
+    }
+    [tool_entry] = [e for e in cur.chat_entries if e.kind == "tool"]
+    assert tool_entry.tool_status == "error"
+    assert tool_entry.tool_output == "[interrupted]"

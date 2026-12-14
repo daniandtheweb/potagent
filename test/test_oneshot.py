@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -412,3 +413,153 @@ def test_run_turn_sends_images_after_the_prompt(
     # A later turn numbers its image after the ones already sent.
     assert run_turn(state, "", [one]) is True
     assert state.messages[2]["content"][0] == {"type": "text", "text": "[Image #3]"}
+
+
+def test_run_turn_saves_prompt_and_progress_before_the_reply_ends(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+    state.config.checkpoint_interval = 1e-9
+    assert state.session is not None
+    pending = state.session.pending_path
+    seen: list[list[str]] = []
+
+    def _contents() -> list[str]:
+        data = json.loads(pending.read_text(encoding="utf-8"))
+        return [m["content"] for m in data["assistant"]["messages_delta"]]
+
+    def _fake_agent(*_args: object, **_kwargs: object) -> object:
+        # Saved as soon as the prompt is sent.
+        seen.append(_contents())
+        yield AgentStepStart(step=1)
+        yield TextDelta(text="Partial")
+        yield TextDelta(text=" reply")
+        # Backed up while the reply streams, partial text included.
+        seen.append(_contents())
+        yield StepStreamFinished(
+            step=1,
+            reasoning="",
+            text="Partial reply",
+            tool_calls=(),
+            finish_reason="stop",
+            usage=None,
+        )
+        state.messages.append({"role": "assistant", "content": "Partial reply"})
+        yield AgentTurnDone(finish_reason="stop", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "hello") is True
+    capsys.readouterr()
+    assert seen == [["hello"], ["hello", "Partial reply"]]
+    # The finished turn is in the log and its backup is gone.
+    assert not pending.exists()
+    loaded = load_session(state.session.path)
+    assert loaded.summary.turn_count == 1
+    assert loaded.tree.nodes[2].summary == "Partial reply"
+
+
+def test_run_turn_llama_error_after_tools_still_saves(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+    call = ToolCall(id="c1", name="read_file", arguments_raw="{}")
+
+    def _fake_agent(_client: object, messages: list, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "read_file", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        yield ToolCallStarted(call=call)
+        messages.append({"role": "tool", "tool_call_id": "c1", "content": "data"})
+        yield ToolCallFinished(call=call, output="data", is_error=False)
+        raise LlamaError("server went away")
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "read it") is False
+    assert "[error] server went away" in capsys.readouterr().out
+    assert state.session is not None
+    assert not state.session.pending_path.exists()
+    loaded = load_session(state.session.path)
+    cur = loaded.tree.get(loaded.tree.current_id)
+    assert cur is not None
+    assert cur.summary == "(1 tool call) [error]"
+    assert [m["role"] for m in cur.messages] == ["user", "assistant", "tool"]
+
+
+def test_run_turn_keeps_prompt_without_reply(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+
+    def _fail_early(*_args: object, **_kwargs: object) -> object:
+        raise LlamaError("boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fail_early)
+    assert run_turn(state, "lost prompt?") is False
+    capsys.readouterr()
+    # The unanswered prompt leaves the context but stays in the tree.
+    assert state.messages == []
+    assert state.session is not None
+    loaded = load_session(state.session.path)
+    assert loaded.tree.nodes[1].user_text == "lost prompt?"
+    assert loaded.tree.nodes[2].summary == "(empty reply) [error]"
+    assert loaded.tree.nodes[2].messages == []
+
+
+def test_run_turn_saves_before_each_tool_runs(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+    state.config.checkpoint_interval = 0  # no periodic backups
+    assert state.session is not None
+    pending = state.session.pending_path
+    call = ToolCall(id="c1", name="run_shell", arguments_raw="{}")
+    seen: list[list[str]] = []
+
+    def _fake_agent(_client: object, messages: list, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "run_shell", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        yield ToolCallStarted(call=call)
+        # The tool is running: its call is already on disk.
+        data = json.loads(pending.read_text(encoding="utf-8"))
+        seen.append([m["role"] for m in data["assistant"]["messages_delta"]])
+        messages.append({"role": "tool", "tool_call_id": "c1", "content": "ok"})
+        yield ToolCallFinished(call=call, output="ok", is_error=False)
+        yield AgentTurnDone(finish_reason="stop", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "go") is True
+    capsys.readouterr()
+    assert seen == [["user", "assistant", "tool"]]
+    assert not pending.exists()

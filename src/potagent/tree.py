@@ -35,6 +35,15 @@ def summarize_text(text: str, *, fallback: str = "(empty)") -> str:
     return fallback
 
 
+def summarize_turn(text: str, tool_count: int) -> str:
+    """One-line summary of a reply: its text, else its tool calls."""
+    if text.strip():
+        return summarize_text(text)
+    if tool_count > 0:
+        return "(1 tool call)" if tool_count == 1 else f"({tool_count} tool calls)"
+    return "(empty reply)"
+
+
 @dataclass(slots=True)
 class TreeNode:
     """Single node in the non-destructive conversation tree."""
@@ -135,25 +144,20 @@ class ConversationTree:
             self.current_id = 0
         return parent
 
-    def record_turn(
+    def begin_turn(
         self,
         *,
         user_text: str,
-        assistant_summary: str,
-        messages: list[dict[str, Any]],
-        chat_entries: list[ChatEntry],
-        next_entry_id: int,
-        total_tokens: int = 0,
         model: str | None = None,
-        tool_count: int = 0,
         created_at: float | None = None,
-    ) -> tuple[TreeNode, TreeNode]:
-        """Append user + assistant nodes under current_id and advance current_id."""
-        parent = self._resolve_parent()
+    ) -> tuple[TreeNode, int]:
+        """Add a prompt's user node under current_id and reserve its reply's ID.
 
+        current_id stays on the parent until finish_turn adds the reply.
+        """
+        parent = self._resolve_parent()
         ts = time.time() if created_at is None else created_at
         user_id = self._next_id
-        assistant_id = user_id + 1
         self._next_id += 2
 
         user_node = TreeNode(
@@ -169,9 +173,28 @@ class ConversationTree:
             model=model,
             created_at=ts,
         )
+        parent.children.append(user_id)
+        self.nodes[user_id] = user_node
+        return user_node, user_id + 1
+
+    def finish_turn(
+        self,
+        user_node: TreeNode,
+        reply_id: int,
+        *,
+        assistant_summary: str,
+        messages: list[dict[str, Any]],
+        chat_entries: list[ChatEntry],
+        next_entry_id: int,
+        total_tokens: int = 0,
+        model: str | None = None,
+        tool_count: int = 0,
+        created_at: float | None = None,
+    ) -> TreeNode:
+        """Add the reply node begun by begin_turn and advance current_id to it."""
         assistant_node = TreeNode(
-            id=assistant_id,
-            parent_id=user_id,
+            id=reply_id,
+            parent_id=user_node.id,
             kind="assistant",
             summary=summarize_text(assistant_summary, fallback="(empty reply)"),
             messages=copy.deepcopy(messages),
@@ -180,15 +203,43 @@ class ConversationTree:
             total_tokens=total_tokens,
             model=model,
             tool_count=tool_count,
-            created_at=ts,
+            created_at=time.time() if created_at is None else created_at,
         )
+        user_node.children.append(reply_id)
+        self.nodes[reply_id] = assistant_node
+        self.current_id = reply_id
+        self.latest_id = reply_id
+        return assistant_node
 
-        parent.children.append(user_id)
-        user_node.children.append(assistant_id)
-        self.nodes[user_id] = user_node
-        self.nodes[assistant_id] = assistant_node
-        self.current_id = assistant_id
-        self.latest_id = assistant_id
+    def record_turn(
+        self,
+        *,
+        user_text: str,
+        assistant_summary: str,
+        messages: list[dict[str, Any]],
+        chat_entries: list[ChatEntry],
+        next_entry_id: int,
+        total_tokens: int = 0,
+        model: str | None = None,
+        tool_count: int = 0,
+        created_at: float | None = None,
+    ) -> tuple[TreeNode, TreeNode]:
+        """Append user + assistant nodes under current_id and advance current_id."""
+        user_node, reply_id = self.begin_turn(
+            user_text=user_text, model=model, created_at=created_at
+        )
+        assistant_node = self.finish_turn(
+            user_node,
+            reply_id,
+            assistant_summary=assistant_summary,
+            messages=messages,
+            chat_entries=chat_entries,
+            next_entry_id=next_entry_id,
+            total_tokens=total_tokens,
+            model=model,
+            tool_count=tool_count,
+            created_at=user_node.created_at,
+        )
         return user_node, assistant_node
 
     def record_compaction(

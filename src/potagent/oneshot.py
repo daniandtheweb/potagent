@@ -40,10 +40,10 @@ from potagent.providers.types import (
     ServerInfo,
     ThinkingCaps,
 )
-from potagent.sessions import LoadedSession, SessionRecorder
+from potagent.sessions import LoadedSession, SessionRecorder, TurnProgress
 from potagent.tools.formatting import format_tool_args_lines
 from potagent.tools.registry import build_default_registry
-from potagent.tree import ChatEntry, ConversationTree, summarize_text
+from potagent.tree import ChatEntry, ConversationTree, TreeNode, summarize_turn
 from potagent.ui.ansi import format_elapsed
 
 
@@ -139,6 +139,12 @@ class _TurnRunner:
         self.tool_starts: dict[str, float] = {}
         self.last_assistant_text = ""
         self.reasoning_parts: list[str] = []
+        self.text_parts: list[str] = []
+        # The prompt's tree node, added when it is sent, and its reply's ID
+        self.user_node: TreeNode | None = None
+        self.reply_id = 0
+        self.last_save = 0.0
+        self.save_warned = False
         self.cur_node = (
             state.tree.get(state.tree.current_id) if state.tree is not None else None
         )
@@ -166,6 +172,7 @@ class _TurnRunner:
                 self.in_reasoning = False
                 self.wrote_text = False
                 self.reasoning_parts.clear()
+                self.text_parts.clear()
             case ReasoningDelta():
                 self._on_reasoning_delta(event)
             case TextDelta():
@@ -200,12 +207,15 @@ class _TurnRunner:
 
     def _on_text_delta(self, event: TextDelta) -> None:
         self._close_reasoning("\n\n")
+        self.text_parts.append(event.text)
         sys.stdout.write(event.text)
         sys.stdout.flush()
         self.wrote_text = True
 
     def _on_step_finished(self, event: StepStreamFinished) -> None:
         r_txt = "".join(self.reasoning_parts)
+        self.reasoning_parts.clear()
+        self.text_parts.clear()
         if r_txt:
             self.entries_delta.append(
                 ChatEntry(
@@ -329,26 +339,59 @@ class _TurnRunner:
             self.entries_delta.append(ChatEntry(kind="normal", text=stats))
         self.entries_delta.append(ChatEntry(kind="normal", text=""))
 
-    def _build_turn_summary(self) -> str:
-        if self.last_assistant_text.strip():
-            return summarize_text(self.last_assistant_text)
-        if self.turn_tool_count > 0:
-            return (
-                "(1 tool call)"
-                if self.turn_tool_count == 1
-                else f"({self.turn_tool_count} tool calls)"
-            )
-        return "(empty reply)"
+    def _begin_turn(self) -> None:
+        if self.state.tree is None:
+            return
+        self.user_node, self.reply_id = self.state.tree.begin_turn(
+            user_text=self.user_text, model=self.state.active_model
+        )
+        self._save_progress()
 
-    def _record_turn(self) -> None:
-        if self.state.tree is None or not (
-            self.compacted_in_turn or len(self.state.messages) > self.msg_start_len + 1
-        ):
+    def _save_progress(self) -> None:
+        """Back up the turn so far, with the step being streamed, to disk."""
+        session = self.state.session
+        if session is None or self.user_node is None:
+            return
+        self.last_save = time.monotonic()
+        messages = self.state.messages
+        progress = TurnProgress(
+            user_node=self.user_node,
+            reply_id=self.reply_id,
+            messages_delta=messages[self.msg_start_len :],
+            chat_entries_delta=list(self.entries_delta),
+            next_entry_id=self.next_eid,
+            last_text=self.last_assistant_text,
+            partial_reasoning="".join(self.reasoning_parts),
+            partial_text="".join(self.text_parts),
+            thinking_collapsed=self.state.config.collapse_thinking,
+            total_tokens=self.usage.total_tokens if self.usage is not None else 0,
+            model=self.state.active_model,
+            tool_count=self.turn_tool_count,
+            messages_snapshot=list(messages) if self.compacted_in_turn else None,
+        )
+        try:
+            session.save_progress(progress)
+        except (OSError, ValueError) as exc:
+            # One warning per turn; the next backup may still succeed.
+            if not self.save_warned:
+                self.save_warned = True
+                print(f"Warning: could not save session: {exc}", file=sys.stderr)
+
+    def _maybe_save_progress(self) -> None:
+        interval = self.state.config.checkpoint_interval
+        if interval > 0 and time.monotonic() - self.last_save >= interval:
+            self._save_progress()
+
+    def _record_turn(self, suffix: str = "") -> None:
+        if self.state.tree is None or self.user_node is None:
             return
         prev_entries = self.cur_node.chat_entries if self.cur_node is not None else []
-        user_node, assistant_node = self.state.tree.record_turn(
-            user_text=self.user_text,
-            assistant_summary=self._build_turn_summary(),
+        summary = summarize_turn(self.last_assistant_text, self.turn_tool_count)
+        summary = f"{summary}{suffix}"
+        assistant_node = self.state.tree.finish_turn(
+            self.user_node,
+            self.reply_id,
+            assistant_summary=summary,
             messages=self.state.messages,
             chat_entries=[*prev_entries, *self.entries_delta],
             next_entry_id=self.next_eid,
@@ -359,7 +402,7 @@ class _TurnRunner:
         if self.state.session is not None:
             try:
                 self.state.session.append_turn(
-                    user_node,
+                    self.user_node,
                     assistant_node,
                     messages_delta=self.state.messages[self.msg_start_len :],
                     chat_entries_delta=self.entries_delta,
@@ -367,7 +410,7 @@ class _TurnRunner:
                         self.state.messages if self.compacted_in_turn else None
                     ),
                 )
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 print(
                     f"Warning: could not save session: {exc}",
                     file=sys.stderr,
@@ -377,6 +420,7 @@ class _TurnRunner:
         """Execute the turn and return True unless interrupted or failed."""
         state = self.state
         state.messages.append({"role": "user", "content": self.user_content})
+        self._begin_turn()
         registry = (
             build_default_registry(
                 state.config.workspace,
@@ -411,6 +455,11 @@ class _TurnRunner:
                 vision=state.vision,
             ):
                 self._handle_event(event)
+                if isinstance(event, ToolCallStarted):
+                    # A tool can run for long without events: save before it.
+                    self._save_progress()
+                else:
+                    self._maybe_save_progress()
         except KeyboardInterrupt:
             self.interrupted = True
             close_dangling_tool_calls(state.messages)
@@ -422,6 +471,8 @@ class _TurnRunner:
             sys.stdout.write(f"\n[error] {exc}\n")
             sys.stdout.flush()
             self._rollback_unanswered_user_message()
+            # Kept even with no reply: the prompt was saved when it was sent.
+            self._record_turn(" [error]")
             return False
 
         self._close_stream(text_suffix="" if self.interrupted else "\n")
@@ -430,7 +481,7 @@ class _TurnRunner:
 
         self._refresh_router_model_props()
         self._print_usage_stats()
-        self._record_turn()
+        self._record_turn(" [interrupted]" if self.interrupted else "")
         return not self.interrupted
 
 

@@ -303,3 +303,64 @@ def test_tui_clear_is_alias_of_new_and_keeps_old_session(tmp_path: object) -> No
             first_id,
             second_id,
         }
+
+
+def test_tui_saves_prompt_progress_and_keeps_failed_prompt(tmp_path: object) -> None:
+    import json
+    from pathlib import Path
+
+    from potagent.providers.types import LlamaError
+    from potagent.sessions import load_session
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+    sessions_dir = Path(str(tmp_path)) / "sessions"
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws, checkpoint_interval=1e-9),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            sessions_dir=sessions_dir,
+            out=io.StringIO(),
+            size_fn=lambda: (120, 32),
+            clipboard_fn=lambda _t: None,
+        )
+        assert tui._session is not None
+        pending = tui._session.pending_path
+        seen: list[list[str]] = []
+
+        def _contents() -> list[str]:
+            data = json.loads(pending.read_text(encoding="utf-8"))
+            return [m["content"] for m in data["assistant"]["messages_delta"]]
+
+        def fake_stream(*_args: object, **_kwargs: object) -> object:
+            seen.append(_contents())
+            yield TextDelta("Streaming")
+            yield TextDelta(" reply.")
+            seen.append(_contents())
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+        tui._run_stream_turn("Hello", poll_stdin=False)
+        assert seen == [["Hello"], ["Hello", "Streaming reply."]]
+        assert not pending.exists()
+
+        def failing_stream(*_args: object, **_kwargs: object) -> object:
+            raise LlamaError("server down")
+            yield  # pragma: no cover
+
+        client.stream_chat = failing_stream  # type: ignore[method-assign]
+        tui._run_stream_turn("Retry me", poll_stdin=False)
+        # The unanswered prompt leaves the context but stays in the tree.
+        assert [m["content"] for m in tui.messages] == ["Hello", "Streaming reply."]
+        loaded = load_session(tui._session.path)
+        assert loaded.summary.turn_count == 2
+        assert loaded.tree.nodes[3].user_text == "Retry me"
+        assert loaded.tree.nodes[4].summary == "(empty reply) [error]"

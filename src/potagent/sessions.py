@@ -1,20 +1,29 @@
-"""Append-only JSONL chat session persistence, listing, and resumption."""
+"""Append-only JSONL chat session persistence, crash recovery, and resumption."""
 
 from __future__ import annotations
 
 import copy
+import dataclasses
 import hashlib
 import json
+import os
 import re
 import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from potagent.tree import ChatEntry, ConversationTree, TreeNode, summarize_text
+from potagent.agent import close_dangling_tool_calls
+from potagent.tree import (
+    ChatEntry,
+    ConversationTree,
+    TreeNode,
+    summarize_text,
+    summarize_turn,
+)
 
 _SESSION_VERSION = 1
 
@@ -110,10 +119,50 @@ class LoadedSession:
     summary: SessionSummary
     tree: ConversationTree
     system_messages: list[dict[str, Any]]
+    # Records of a turn recovered from the pending file, not yet in the log
+    pending_records: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class TurnProgress:
+    """A turn in progress, as backed up by SessionRecorder.save_progress.
+
+    The deltas hold what the turn has finished so far; the partial fields
+    hold the step still streaming, which is not in them yet.
+    """
+
+    user_node: TreeNode
+    reply_id: int
+    messages_delta: list[dict[str, Any]]
+    chat_entries_delta: list[ChatEntry]
+    next_entry_id: int
+    last_text: str = ""
+    partial_reasoning: str = ""
+    partial_text: str = ""
+    thinking_collapsed: bool = False
+    total_tokens: int = 0
+    model: str | None = None
+    tool_count: int = 0
+    messages_snapshot: list[dict[str, Any]] | None = None
+
+
+def _interrupted_entry(entry: ChatEntry) -> ChatEntry:
+    if entry.kind != "tool" or entry.tool_status != "running":
+        return entry
+    output = f"{entry.tool_output}\n" if entry.tool_output else ""
+    return dataclasses.replace(
+        entry, tool_status="error", tool_output=f"{output}[interrupted]"
+    )
 
 
 class SessionRecorder:
-    """Append-only JSONL recorder synced with ConversationTree turns."""
+    """Session file writer: finished turns are appended to the JSONL log.
+
+    The turn in progress is kept in a pending file beside the log, replaced
+    whole on each save: written when the prompt is sent and periodically
+    while the reply streams, then dropped once the finished turn is appended.
+    A pending file left by a crash is recovered by load_session.
+    """
 
     def __init__(
         self,
@@ -125,6 +174,7 @@ class SessionRecorder:
         system_messages: list[dict[str, Any]] | None = None,
         saved: bool = False,
         created_at: float | None = None,
+        recovered: list[dict[str, Any]] | None = None,
     ) -> None:
         self.sessions_dir = sessions_dir
         self.workspace = workspace.resolve()
@@ -137,6 +187,8 @@ class SessionRecorder:
         self.system_messages = copy.deepcopy(system_messages) if system_messages else []
         self.saved = saved
         self.created_at = time.time() if created_at is None else created_at
+        # Records of a crashed turn, moved into the log before the next write
+        self._recovered = list(recovered) if recovered else []
 
     @classmethod
     def from_loaded(
@@ -154,30 +206,138 @@ class SessionRecorder:
             system_messages=loaded.system_messages,
             saved=True,
             created_at=loaded.summary.created_at,
+            recovered=loaded.pending_records,
         )
 
-    def _append_record(self, obj: Mapping[str, Any]) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.path.open("a", encoding="utf-8") as fh:
-            fh.write(json.dumps(obj, ensure_ascii=False) + "\n")
-            fh.flush()
+    @property
+    def pending_path(self) -> Path:
+        return pending_path(self.path)
 
-    def _ensure_header(self) -> None:
-        if self.saved:
-            return
-        iso = datetime.fromtimestamp(self.created_at, tz=UTC).isoformat()
-        self._append_record(
+    def _append_records(self, *objs: Mapping[str, Any]) -> None:
+        data = b"".join(_encode_json(obj) + b"\n" for obj in objs)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a+b") as fh:
+            # A line cut short by a crash would swallow the next record.
+            if fh.seek(0, os.SEEK_END) > 0:
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":
+                    data = b"\n" + data
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def _prepare_write(self) -> None:
+        """Write the header and any recovered turn before the first new record."""
+        if not self.saved:
+            iso = datetime.fromtimestamp(self.created_at, tz=UTC).isoformat()
+            self._append_records(
+                {
+                    "type": "session",
+                    "version": _SESSION_VERSION,
+                    "id": self.session_id,
+                    "workspace": str(self.workspace),
+                    "created_at": self.created_at,
+                    "created_iso": iso,
+                    "system_messages": self.system_messages,
+                }
+            )
+            self.saved = True
+        if self._recovered:
+            self._append_records(*self._recovered)
+            self._recovered = []
+            self.pending_path.unlink(missing_ok=True)
+
+    def save_pending(
+        self,
+        user_node: TreeNode,
+        assistant_node: TreeNode,
+        *,
+        messages_delta: list[dict[str, Any]],
+        chat_entries_delta: list[ChatEntry],
+        messages_snapshot: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Back up the turn in progress, replacing the previous backup."""
+        self._prepare_write()
+        data = _encode_json(
             {
-                "type": "session",
+                "type": "pending",
                 "version": _SESSION_VERSION,
-                "id": self.session_id,
-                "workspace": str(self.workspace),
-                "created_at": self.created_at,
-                "created_iso": iso,
-                "system_messages": self.system_messages,
+                "user": _user_record(user_node),
+                "assistant": _assistant_record(
+                    assistant_node,
+                    messages_delta=messages_delta,
+                    chat_entries_delta=chat_entries_delta,
+                    messages_snapshot=messages_snapshot,
+                ),
             }
         )
-        self.saved = True
+        target = self.pending_path
+        tmp = target.with_name(f"{target.name}.tmp")
+        with tmp.open("wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, target)
+
+    def save_progress(self, progress: TurnProgress) -> None:
+        """Back up a turn in progress as a valid conversation to resume from.
+
+        The streaming step is added as it stands, tool calls still without
+        a result get a placeholder one, and running tools show as interrupted.
+        """
+        delta = list(progress.messages_delta)
+        snapshot = (
+            list(progress.messages_snapshot)
+            if progress.messages_snapshot is not None
+            else None
+        )
+        entries = [_interrupted_entry(e) for e in progress.chat_entries_delta]
+        next_eid = progress.next_entry_id
+        if progress.partial_reasoning:
+            entries.append(
+                ChatEntry(
+                    kind="thinking",
+                    text=progress.partial_reasoning,
+                    entry_id=next_eid,
+                    collapsed=progress.thinking_collapsed,
+                )
+            )
+            next_eid += 1
+        if progress.partial_text:
+            partial_msg = {"role": "assistant", "content": progress.partial_text}
+            delta.append(partial_msg)
+            if snapshot is not None:
+                snapshot.append(partial_msg)
+            entries.append(
+                ChatEntry(
+                    kind="assistant", text=progress.partial_text, entry_id=next_eid
+                )
+            )
+            next_eid += 1
+        note = "[interrupted: no result saved]"
+        close_dangling_tool_calls(delta, note=note)
+        if snapshot is not None:
+            close_dangling_tool_calls(snapshot, note=note)
+        reply = TreeNode(
+            id=progress.reply_id,
+            parent_id=progress.user_node.id,
+            kind="assistant",
+            summary=summarize_turn(
+                progress.partial_text or progress.last_text, progress.tool_count
+            ),
+            next_entry_id=next_eid,
+            total_tokens=progress.total_tokens,
+            model=progress.model,
+            tool_count=progress.tool_count,
+            created_at=time.time(),
+        )
+        self.save_pending(
+            progress.user_node,
+            reply,
+            messages_delta=delta,
+            chat_entries_delta=entries,
+            messages_snapshot=snapshot,
+        )
 
     def append_turn(
         self,
@@ -188,37 +348,18 @@ class SessionRecorder:
         chat_entries_delta: list[ChatEntry],
         messages_snapshot: list[dict[str, Any]] | None = None,
     ) -> None:
-        """Append user + assistant turn delta records, lazily creating the file."""
-        self._ensure_header()
-        self._append_record(
-            {
-                "type": "node",
-                "id": user_node.id,
-                "parent_id": user_node.parent_id,
-                "kind": "user",
-                "summary": user_node.summary,
-                "user_text": user_node.user_text,
-                "model": user_node.model,
-                "created_at": user_node.created_at,
-            }
+        """Append a finished turn, lazily creating the file, and drop its backup."""
+        self._prepare_write()
+        self._append_records(
+            _user_record(user_node),
+            _assistant_record(
+                assistant_node,
+                messages_delta=messages_delta,
+                chat_entries_delta=chat_entries_delta,
+                messages_snapshot=messages_snapshot,
+            ),
         )
-        assistant_rec: dict[str, Any] = {
-            "type": "node",
-            "id": assistant_node.id,
-            "parent_id": assistant_node.parent_id,
-            "kind": "assistant",
-            "summary": assistant_node.summary,
-            "messages_delta": copy.deepcopy(messages_delta),
-            "chat_entries_delta": [serialize_chat_entry(e) for e in chat_entries_delta],
-            "next_entry_id": assistant_node.next_entry_id,
-            "total_tokens": assistant_node.total_tokens,
-            "model": assistant_node.model,
-            "tool_count": assistant_node.tool_count,
-            "created_at": assistant_node.created_at,
-        }
-        if messages_snapshot is not None:
-            assistant_rec["messages_snapshot"] = copy.deepcopy(messages_snapshot)
-        self._append_record(assistant_rec)
+        self.pending_path.unlink(missing_ok=True)
 
     def append_compaction(
         self,
@@ -227,15 +368,15 @@ class SessionRecorder:
         chat_entries_delta: list[ChatEntry],
     ) -> None:
         """Append a compaction checkpoint node record."""
-        self._ensure_header()
-        self._append_record(
+        self._prepare_write()
+        self._append_records(
             {
                 "type": "node",
                 "id": node.id,
                 "parent_id": node.parent_id,
                 "kind": "compaction",
                 "summary": node.summary,
-                "messages_snapshot": copy.deepcopy(node.messages),
+                "messages_snapshot": node.messages,
                 "chat_entries_delta": [
                     serialize_chat_entry(e) for e in chat_entries_delta
                 ],
@@ -250,13 +391,85 @@ class SessionRecorder:
         """Record active tree navigation head changes when a session is saved."""
         if not self.saved:
             return
-        self._append_record(
+        self._prepare_write()
+        self._append_records(
             {
                 "type": "head",
                 "current_id": current_id,
                 "timestamp": time.time(),
             }
         )
+
+
+def pending_path(path: Path) -> Path:
+    """Path of the file holding a session's turn in progress."""
+    return path.with_name(f"{path.stem}.pending.json")
+
+
+def _encode_json(obj: Mapping[str, Any]) -> bytes:
+    """UTF-8 JSON; text with lone surrogates (not valid UTF-8) is escaped."""
+    try:
+        return json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return json.dumps(obj).encode("ascii")
+
+
+def _user_record(node: TreeNode) -> dict[str, Any]:
+    return {
+        "type": "node",
+        "id": node.id,
+        "parent_id": node.parent_id,
+        "kind": "user",
+        "summary": node.summary,
+        "user_text": node.user_text,
+        "model": node.model,
+        "created_at": node.created_at,
+    }
+
+
+def _assistant_record(
+    node: TreeNode,
+    *,
+    messages_delta: list[dict[str, Any]],
+    chat_entries_delta: list[ChatEntry],
+    messages_snapshot: list[dict[str, Any]] | None,
+) -> dict[str, Any]:
+    rec: dict[str, Any] = {
+        "type": "node",
+        "id": node.id,
+        "parent_id": node.parent_id,
+        "kind": "assistant",
+        "summary": node.summary,
+        "messages_delta": messages_delta,
+        "chat_entries_delta": [serialize_chat_entry(e) for e in chat_entries_delta],
+        "next_entry_id": node.next_entry_id,
+        "total_tokens": node.total_tokens,
+        "model": node.model,
+        "tool_count": node.tool_count,
+        "created_at": node.created_at,
+    }
+    if messages_snapshot is not None:
+        rec["messages_snapshot"] = messages_snapshot
+    return rec
+
+
+def _pending_records(path: Path, known_ids: Container[int]) -> list[dict[str, Any]]:
+    """Node records of a turn left in the pending file and missing from the log."""
+    try:
+        raw = pending_path(path).read_text(encoding="utf-8", errors="replace")
+        data = json.loads(raw)
+    except (OSError, ValueError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    user, reply = data.get("user"), data.get("assistant")
+    if not isinstance(user, dict) or not isinstance(reply, dict):
+        return []
+    if not _is_int(reply.get("id")) or reply["id"] in known_ids:
+        return []
+    summary = str(reply.get("summary") or "(empty reply)")
+    reply = {**reply, "summary": f"{summary} [incomplete]"}
+    return [reply] if user.get("id") in known_ids else [user, reply]
 
 
 def _is_int(val: Any) -> bool:
@@ -396,6 +609,8 @@ def read_session_summary(path: Path) -> SessionSummary | None:
 
     acc = _SummaryAcc(session_id=path.stem)
     for rec in records:
+        acc.apply(rec)
+    for rec in _pending_records(path, acc.children_map):
         acc.apply(rec)
 
     if not acc.has_header or acc.turn_count == 0:
@@ -693,6 +908,18 @@ def load_session(
                 if (ts := _opt_float(rec.get("timestamp"))) is not None:
                     updated_at = max(updated_at, ts)
 
+    pending = _pending_records(path, tree.nodes)
+    for rec in pending:
+        updated_at, model, inc = _replay_node_record(
+            tree,
+            rec,
+            updated_at=updated_at,
+            root_next_entry_id=root_next_entry_id,
+        )
+        if model:
+            latest_model = model
+        turn_count += inc
+
     if updated_at <= 0:
         try:
             updated_at = path.stat().st_mtime
@@ -718,4 +945,5 @@ def load_session(
         summary=summary,
         tree=tree,
         system_messages=system_messages,
+        pending_records=pending,
     )

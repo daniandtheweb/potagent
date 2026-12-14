@@ -131,7 +131,7 @@ def test_cli_autosave_continue_resume_and_exit_hint(
 
         def _fake_run(self: InlineTUI) -> None:
             assert self._session is not None
-            self._session._ensure_header()
+            self._session._prepare_write()
 
         monkeypatch.setattr(InlineTUI, "run", _fake_run)
         assert main(["--url", url, "-d", str(ws), "-m", "model-a"]) == 0

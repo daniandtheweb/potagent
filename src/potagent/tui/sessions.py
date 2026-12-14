@@ -133,11 +133,11 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
     if target is None:
         return
     dest_node, prefill = tui._tree.navigate(node_id)
-    save_err: OSError | None = None
+    save_err: OSError | ValueError | None = None
     if tui._session is not None:
         try:
             tui._session.append_head(tui._tree.current_id)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             save_err = exc
     with tui._render_lock:
         tui.messages = copy.deepcopy(dest_node.messages)

@@ -50,6 +50,9 @@ show_turn_stats = true
 
 [web]
 enabled = true
+
+[session]
+checkpoint_interval = 10.0  # seconds between backups of a streaming reply; 0 = off
 """
 
 _TOML_SECTIONS: dict[str, dict[str, str]] = {
@@ -87,6 +90,9 @@ _TOML_SECTIONS: dict[str, dict[str, str]] = {
         "enabled": "enable_web",
         "enable_web": "enable_web",
     },
+    "session": {
+        "checkpoint_interval": "checkpoint_interval",
+    },
 }
 
 _ENV_KEYS: tuple[tuple[str, str], ...] = (
@@ -103,6 +109,7 @@ _ENV_KEYS: tuple[tuple[str, str], ...] = (
     ("POTAGENT_READ_ONLY", "read_only"),
     ("POTAGENT_AUTO_COMPACT", "auto_compact"),
     ("POTAGENT_COMPACT_THRESHOLD", "compact_threshold"),
+    ("POTAGENT_CHECKPOINT_INTERVAL", "checkpoint_interval"),
 )
 
 
@@ -129,6 +136,7 @@ class Config:
     auto_compact: bool = True
     compact_threshold: float = 0.80
     enable_web: bool = True
+    checkpoint_interval: float = 10.0
     workspace: Path = field(default_factory=Path.cwd)
     config_dir: Path | None = None
     sessions_dir: Path | None = None
@@ -191,6 +199,10 @@ def _coerce_threshold(val: Any) -> float:
     return max(0.30, min(0.98, float(val)))
 
 
+def _coerce_interval(val: Any) -> float:
+    return max(0.0, float(val))
+
+
 _FIELD_COERCERS: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "server_url": ("server_url", str),
     "url": ("server_url", str),
@@ -209,6 +221,7 @@ _FIELD_COERCERS: dict[str, tuple[str, Callable[[Any], Any]]] = {
     "show_turn_stats": ("show_turn_stats", bool),
     "enable_tools": ("enable_tools", bool),
     "compact_threshold": ("compact_threshold", _coerce_threshold),
+    "checkpoint_interval": ("checkpoint_interval", _coerce_interval),
 }
 
 _NON_NULL_BOOL_FIELDS: tuple[str, ...] = (
