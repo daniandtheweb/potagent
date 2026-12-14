@@ -1,0 +1,46 @@
+"""Core tool specification and todo checklist dataclasses."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+
+VALID_TODO_STATUSES: tuple[str, ...] = (
+    "pending",
+    "in_progress",
+    "done",
+    "skipped",
+    "failed",
+)
+TodoStatus = Literal["pending", "in_progress", "done", "skipped", "failed"]
+ToolRisk = Literal["read", "write", "exec"]
+
+
+@dataclass(frozen=True, slots=True)
+class TodoItem:
+    """Single step in the agent's live todo checklist."""
+
+    content: str
+    status: TodoStatus = "pending"
+
+
+@dataclass(frozen=True, slots=True)
+class ToolExecutionResult:
+    """Result returned by running a registered tool."""
+
+    output: str
+    is_error: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class ToolSpec:
+    """Definition of a callable agent tool with JSON schema parameters."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: Callable[..., str]
+    risk: ToolRisk = "read"
+    supports_cancel: bool = False
+    supports_output_stream: bool = False

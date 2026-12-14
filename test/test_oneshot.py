@@ -1,0 +1,378 @@
+"""Tests for potagent.oneshot turn runner."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from potagent.agent import (
+    AgentStepStart,
+    AgentTurnDone,
+    ContextCompacted,
+    StepStreamFinished,
+    TodoUpdated,
+    ToolCall,
+    ToolCallFinished,
+    ToolCallStarted,
+)
+from potagent.config import Config
+from potagent.oneshot import SessionState, run_turn
+from potagent.providers.events import ReasoningDelta, TextDelta, UsageStats
+from potagent.providers.types import (
+    LlamaError,
+    ModelInfo,
+    ModelProps,
+    ServerInfo,
+    ThinkingCaps,
+)
+from potagent.sessions import SessionRecorder, load_session
+from potagent.tools.spec import TodoItem
+from potagent.tree import ConversationTree
+
+
+class _DummyClient:
+    def __init__(
+        self, props: object = None, props_error: Exception | None = None
+    ) -> None:
+        self.props = props
+        self.props_error = props_error
+        self.props_calls: list[tuple[str | None, bool, bool]] = []
+
+    def get_model_props(
+        self,
+        model: str | None = None,
+        *,
+        router_mode: bool = False,
+        autoload: bool = True,
+    ) -> object:
+        self.props_calls.append((model, router_mode, autoload))
+        if self.props_error is not None:
+            raise self.props_error
+        return self.props
+
+
+def _make_state(
+    tmp_path: object,
+    *,
+    show_reasoning: bool = True,
+    server: ServerInfo | None = None,
+    models: list[ModelInfo] | None = None,
+    active_model: str | None = "model-a",
+    n_ctx: int | None = 8192,
+    client: object | None = None,
+    with_session: bool = False,
+) -> SessionState:
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir(exist_ok=True)
+    sessions_dir = Path(str(tmp_path)) / "sessions"
+    cfg = Config(workspace=ws, show_reasoning=show_reasoning, sessions_dir=sessions_dir)
+    tree = ConversationTree()
+    session = (
+        SessionRecorder(sessions_dir=sessions_dir, workspace=ws)
+        if with_session
+        else None
+    )
+    return SessionState(
+        client=client or _DummyClient(),  # type: ignore[arg-type]
+        config=cfg,
+        server=server or ServerInfo(mode="single", active_model=active_model),
+        models=models or [],
+        active_model=active_model,
+        n_ctx=n_ctx,
+        messages=[],
+        session=session,
+        tree=tree,
+    )
+
+
+def test_run_turn_hides_reasoning_when_disabled(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, show_reasoning=False)
+
+    def _fake_agent(*_args: object, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        yield ReasoningDelta(text="secret thought")
+        yield TextDelta(text="Final answer")
+        yield StepStreamFinished(
+            step=1,
+            reasoning="secret thought",
+            text="Final answer",
+            tool_calls=(),
+            finish_reason="stop",
+            usage=UsageStats(total_tokens=42),
+        )
+        state.messages.append({"role": "assistant", "content": "Final answer"})
+        yield AgentTurnDone(
+            finish_reason="stop", steps=1, usage=UsageStats(total_tokens=42)
+        )
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "hello") is True
+    out = capsys.readouterr().out
+    assert "secret thought" not in out
+    assert "[thinking]" not in out
+    assert "Final answer" in out
+    assert state.tree is not None
+    cur = state.tree.get(state.tree.current_id)
+    assert cur is not None
+    assert all(e.kind != "thinking" for e in cur.chat_entries)
+    assert any(
+        e.kind == "assistant" and e.text == "Final answer" for e in cur.chat_entries
+    )
+
+
+def test_run_turn_tools_and_todos(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+    c1 = ToolCall(id="c1", name="read_file", arguments_raw='{"path": "a.py"}')
+    c2 = ToolCall(id="c2", name="run_command", arguments_raw='{"cmd": "pytest"}')
+
+    def _fake_agent(*_args: object, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        yield ToolCallStarted(call=c1)
+        yield ToolCallFinished(call=c1, output="line1\nline2", is_error=False)
+        yield ToolCallStarted(call=c2)
+        yield ToolCallFinished(call=c2, output="", is_error=True)
+        yield TodoUpdated(
+            todos=(
+                TodoItem(content="Read code", status="done"),
+                TodoItem(content="Run tests", status="in_progress"),
+            )
+        )
+        yield StepStreamFinished(
+            step=1,
+            reasoning="",
+            text="",
+            tool_calls=(c1, c2),
+            finish_reason="tool_calls",
+            usage=UsageStats(total_tokens=100),
+        )
+        state.messages.append({"role": "assistant", "content": ""})
+        yield AgentTurnDone(
+            finish_reason="stop", steps=1, usage=UsageStats(total_tokens=100)
+        )
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "check") is True
+    out = capsys.readouterr().out
+    assert "[tool] read_file" in out
+    assert "[ok]" in out
+    assert "line1" in out
+    assert "[tool] run_command" in out
+    assert "[error]" in out
+    assert "(no output)" in out
+    assert "[todo] 1/2 done (Run tests)" in out
+    assert state.tree is not None
+    cur = state.tree.get(state.tree.current_id)
+    assert cur is not None
+    assert cur.summary == "(2 tool calls)"
+    assert sum(1 for e in cur.chat_entries if e.kind == "tool") == 2
+
+
+def test_run_turn_compaction_persists_snapshot(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+
+    def _fake_agent(*_args: object, **_kwargs: object) -> object:
+        yield ContextCompacted(
+            stage="pre_turn",
+            tokens_before=5000,
+            tokens_after=1200,
+            messages_before=10,
+            messages_after=3,
+        )
+        # Keep messages at msg_start_len + 1 to verify compaction still persists.
+        yield AgentTurnDone(
+            finish_reason="stop", steps=1, usage=UsageStats(total_tokens=1200)
+        )
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "compact me") is True
+    out = capsys.readouterr().out
+    assert "[auto-compacted (pre_turn): 5,000 -> 1,200 tokens]" in out
+    assert state.tree is not None
+    assert state.tree.has_history()
+    assert state.session is not None
+    loaded = load_session(state.session.path)
+    assert loaded.summary.turn_count == 1
+    assert loaded.tree.has_history()
+
+
+def test_run_turn_keyboard_interrupt_in_tty_reasoning(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    import sys
+
+    state = _make_state(tmp_path)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+
+    def _fake_agent(*_args: object, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        yield ReasoningDelta(text="thinking...")
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "abort") is False
+    out = capsys.readouterr().out
+    assert "\033[0m\n[interrupted]\n" in out
+    assert "[interrupted]\n\033[0m" not in out
+    assert state.messages == []
+
+
+def test_run_turn_llama_error_rollback_and_preserve(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    # Case 1: error before any assistant message or compaction pops user message.
+    state = _make_state(tmp_path)
+
+    def _fail_early(*_args: object, **_kwargs: object) -> object:
+        raise LlamaError("boom")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fail_early)
+    assert run_turn(state, "hello") is False
+    assert "[error] boom" in capsys.readouterr().out
+    assert state.messages == []
+
+    # Case 2: error after compaction preserves user message.
+    state2 = _make_state(tmp_path)
+
+    def _fail_after_compact(*_args: object, **_kwargs: object) -> object:
+        yield ContextCompacted(
+            stage="pre_turn",
+            tokens_before=4000,
+            tokens_after=1000,
+            messages_before=8,
+            messages_after=2,
+        )
+        raise LlamaError("boom2")
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fail_after_compact)
+    assert run_turn(state2, "hello") is False
+    assert "[error] boom2" in capsys.readouterr().out
+    assert len(state2.messages) == 1
+
+
+def test_run_turn_cancelled_finish_reason_rolls_back(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+
+    def _cancelled(*_args: object, **_kwargs: object) -> object:
+        yield AgentTurnDone(finish_reason="cancelled", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _cancelled)
+    assert run_turn(state, "cancel me") is False
+    assert state.messages == []
+
+
+def test_run_turn_router_refreshes_model_props(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    caps = ThinkingCaps(known=True, supports_thinking=True)
+    client = _DummyClient(
+        props=ModelProps(model_id="m1", n_ctx=32768, thinking_caps=caps)
+    )
+    state = _make_state(
+        tmp_path,
+        server=ServerInfo(mode="router"),
+        models=[ModelInfo(id="m1", status="unloaded")],
+        active_model="m1",
+        n_ctx=None,
+        client=client,
+    )
+
+    def _done(*_args: object, **_kwargs: object) -> object:
+        yield AgentTurnDone(finish_reason="stop", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _done)
+    assert run_turn(state, "hi") is True
+    assert client.props_calls == [("m1", True, False)]
+    assert state.n_ctx == 32768
+    assert state.thinking_caps.known is True
+
+    # A LlamaError during post-turn props refresh is ignored without failing the turn.
+    err_client = _DummyClient(props_error=LlamaError("unavailable"))
+    state_err = _make_state(
+        tmp_path,
+        server=ServerInfo(mode="router"),
+        models=[ModelInfo(id="m1", status="unloaded")],
+        active_model="m1",
+        n_ctx=None,
+        client=err_client,
+    )
+    assert run_turn(state_err, "hi") is True
+    assert err_client.props_calls == [("m1", True, False)]
+    assert state_err.n_ctx is None
+
+
+def test_run_turn_interrupt_mid_tool_saves_consistent_history(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path, with_session=True)
+
+    def _fake_agent(_client: object, messages: list, **_kwargs: object) -> object:
+        yield AgentStepStart(step=1)
+        messages.append(
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "run_shell", "arguments": "{}"},
+                    }
+                ],
+            }
+        )
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "run it") is False
+    assert [m["role"] for m in state.messages] == ["user", "assistant", "tool"]
+    assert state.messages[-1]["tool_call_id"] == "c1"
+
+    assert state.session is not None
+    loaded = load_session(state.session.path)
+    cur = loaded.tree.get(loaded.tree.current_id)
+    assert cur is not None
+    assert [m["role"] for m in cur.messages] == ["user", "assistant", "tool"]
+
+
+def test_run_turn_passes_read_only_registry(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+    state.config.read_only = True
+    seen_registries: list[object] = []
+
+    def _fake_agent(_client: object, _messages: list, **kwargs: object) -> object:
+        seen_registries.append(kwargs.get("registry"))
+        yield AgentTurnDone(finish_reason="stop", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "inspect") is True
+    assert len(seen_registries) == 1
+    reg = seen_registries[0]
+    assert reg is not None
+    assert reg.read_only is True  # type: ignore[attr-defined]
+    assert "write_file" not in [t.name for t in reg.list_tools()]  # type: ignore[attr-defined]

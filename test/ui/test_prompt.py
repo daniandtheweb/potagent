@@ -1,0 +1,223 @@
+"""Tests for prompt buffer, context bar, workspace status, and prompt box."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from potagent.ui.ansi import (
+    GREEN,
+    RED,
+    YELLOW,
+    display_width,
+    strip_ansi,
+)
+from potagent.ui.prompt import (
+    PromptBuffer,
+    PromptFooter,
+    format_workspace_status,
+    render_context_bar,
+    render_prompt_block,
+)
+
+
+def test_prompt_buffer_editing_history_and_wrapping() -> None:
+    buf = PromptBuffer()
+    buf.insert("hello world")
+    buf.delete_word()
+    assert buf.text == "hello "
+    buf.insert("there\nnext line")
+    assert buf.text == "hello there\nnext line"
+
+    rows, c_row, c_col = buf.wrap_lines(6)
+    assert rows == ["hello ", "there", "next ", "line"]
+    assert c_row == 3
+    assert c_col == 4
+
+    # Cursor at boundary after space sits on the wrapped word's row, col 0.
+    buf.cursor = len("hello there\nnext ")
+    _, mid_row, mid_col = buf.wrap_lines(6)
+    assert (mid_row, mid_col) == (3, 0)
+    buf.move_end()
+
+    # Words wider than max_width wrap cleanly onto a new row then hard-break.
+    long_buf = PromptBuffer()
+    long_buf.insert("hi superlongword")
+    long_rows, lr_row, lr_col = long_buf.wrap_lines(8)
+    assert long_rows == ["hi ", "superlon", "gword"]
+    assert (lr_row, lr_col) == (2, 5)
+
+    buf.move_home()
+    assert buf.cursor == len("hello there\n")
+    buf.move_end()
+    assert buf.cursor == len(buf.text)
+
+    buf.push_history("first")
+    buf.push_history("second")
+    buf.clear()
+    buf.history_prev()
+    assert buf.text == "second"
+    buf.history_prev()
+    assert buf.text == "first"
+    buf.history_next()
+    assert buf.text == "second"
+    buf.history_next()
+    assert buf.text == ""
+
+
+def test_render_context_bar_progress_states_and_colors() -> None:
+    empty_bar = render_context_bar(0, 32768, use_color=False)
+    assert "░░░░░░░░░░" in empty_bar
+    assert "█" not in empty_bar
+    assert "0%" in empty_bar
+    assert "0/32,768" in empty_bar
+
+    low_bar = render_context_bar(8192, 32768, use_color=True)
+    assert GREEN in low_bar
+    plain_low = strip_ansi(low_bar)
+    assert "25%" in plain_low
+    assert "█" in plain_low
+    assert "░" in plain_low
+    assert "8,192/32,768" in plain_low
+
+    mid_bar = render_context_bar(22938, 32768, use_color=True)
+    assert YELLOW in mid_bar
+    assert "70%" in strip_ansi(mid_bar)
+
+    high_bar = render_context_bar(27853, 32768, use_color=True)
+    assert RED in high_bar
+    assert "85%" in strip_ansi(high_bar)
+
+    over_bar = render_context_bar(40000, 32768, use_color=True)
+    assert RED in over_bar
+    assert "██████████" in strip_ansi(over_bar)
+
+    compact_bar = render_context_bar(8192, 32768, compact=True, use_color=False)
+    assert "8.2k/32.8k" in compact_bar
+
+    unknown_used = render_context_bar(1234, None, use_color=False)
+    assert unknown_used == "ctx 1,234 tok"
+    unknown_zero = render_context_bar(0, None, use_color=False)
+    assert unknown_zero == "ctx —"
+
+
+def test_prompt_footer_division_and_responsive_widths(tmp_path: Path) -> None:
+    ws = tmp_path / "deep" / "workspace" / "potagent"
+    ws.mkdir(parents=True)
+    buf = PromptBuffer()
+    buf.insert("hello")
+
+    footer = PromptFooter(
+        workspace=ws,
+        is_git_repo=True,
+        git_branch="feat/ui",
+        git_detached=False,
+        model_section="Qwen4-35B [router] • think:high",
+        perf_section="pp 120.0 tok/s • tg 45.0 tok/s",
+        used_tokens=16384,
+        n_ctx=32768,
+        compact_threshold=0.80,
+        notice="tree:#2 • ↑4 (Ctrl+End)",
+    )
+
+    for w in (36, 60, 80, 120):
+        lines, c_row, c_col = render_prompt_block(
+            buf,
+            width=w,
+            footer=footer,
+            use_color=False,
+        )
+        assert c_row == 1
+        assert c_col >= 3
+        for ln in lines:
+            assert display_width(ln) <= w
+        assert lines[0].endswith("╮")
+        row1, row2 = lines[-2], lines[-1]
+        assert "│" in row1
+        assert "│" in row2
+        assert strip_ansi(row1).index("│") == strip_ansi(row2).index("│")
+        assert "ctx " in row1
+        assert "Qwen4-35B" in row2
+        if w >= 60:
+            assert "tree:#2" in lines[0]
+            assert "potagent" in row1
+            assert "(git:feat/ui)" in row1
+            assert "50%" in row1
+            assert "pp 120.0 tok/s" in row2
+        else:
+            assert "pota" in row1
+        if w >= 80:
+            assert "tg 45.0 tok/s" in row2
+
+    # Without perf_section, row 2 spans full width without a trailing divider.
+    no_perf_footer = PromptFooter(
+        workspace=ws,
+        is_git_repo=False,
+        model_section="qwen-local [single] • think:on",
+        perf_section="",
+        used_tokens=0,
+        n_ctx=16384,
+    )
+    lines_np, _, _ = render_prompt_block(
+        buf, width=80, footer=no_perf_footer, use_color=False
+    )
+    assert "(git:" not in lines_np[-2]
+    assert "│" in lines_np[-2]
+    assert "│" not in lines_np[-1]
+    assert "qwen-local [single] • think:on" in lines_np[-1]
+
+    # Non-git formatting helper omits git suffix.
+    non_git_txt = format_workspace_status(ws, is_git_repo=False, max_width=40)
+    assert "git:" not in non_git_txt
+    assert "potagent" in non_git_txt
+
+
+def test_prompt_keeps_tabs_and_drops_other_control_characters() -> None:
+    from potagent.ui.prompt import sanitize_prompt_text
+
+    assert sanitize_prompt_text("a\tb\r\nc\rd") == "a\tb\nc\nd"
+    assert sanitize_prompt_text("a\x1b[31mred\x00\x07\x7f\x85z") == "a[31mredz"
+    assert sanitize_prompt_text("héllo 中文 😀") == "héllo 中文 😀"
+
+    # The tab stays in the buffer (and so in what is sent to the model)...
+    buf = PromptBuffer()
+    buf.insert("a\tb\tc")
+    assert buf.text == "a\tb\tc"
+    assert buf.cursor == 5
+    # ...and is drawn as a fixed four-cell gap that the cursor agrees with.
+    lines, _row, col = render_prompt_block(buf, width=30, use_color=False)
+    assert all(display_width(ln) == 30 for ln in lines[:3])
+    assert "a    b    c" in lines[1]
+    assert col == 3 + len("a    b    c")
+    buf.move_left()
+    buf.move_left()
+    _lines, _row, col = render_prompt_block(buf, width=30, use_color=False)
+    assert col == 3 + len("a    b")
+
+    wide = PromptBuffer()
+    wide.insert("\t".join(["word"] * 12))
+    lines, _row, col = render_prompt_block(wide, width=30, use_color=False)
+    assert all(display_width(ln) <= 30 for ln in lines)
+    assert all("\x1b" not in ln and "\t" not in ln for ln in lines)
+    assert col <= 30
+    rows, _r, _c = wide.wrap_lines(25)
+    assert "".join(rows) == wide.text
+
+
+def test_prompt_wrap_space_at_boundary_has_no_leading_space() -> None:
+    buf = PromptBuffer()
+    buf.insert("hello world")
+    rows, c_row, c_col = buf.wrap_lines(5)
+    assert rows == ["hello", "world"]
+    assert (c_row, c_col) == (1, 5)
+
+    # A trailing space typed exactly at the wrap moves the cursor to a new row.
+    tail = PromptBuffer()
+    tail.insert("hello ")
+    rows, c_row, c_col = tail.wrap_lines(5)
+    assert rows == ["hello", ""]
+    assert (c_row, c_col) == (1, 0)
+
+    # Space that still fits stays on the row; only the overflow is absorbed.
+    fit = PromptBuffer()
+    fit.insert("abcd  ef")
+    assert fit.wrap_lines(5)[0] == ["abcd ", "ef"]

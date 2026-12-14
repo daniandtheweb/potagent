@@ -1,0 +1,553 @@
+"""Tests for TUI slash commands (/tools, /thinking, /model) and notices."""
+
+from __future__ import annotations
+
+import io
+
+from potagent.config import Config
+from potagent.providers.events import (
+    ReasoningDelta,
+    StreamDone,
+    TextDelta,
+    ToolCallDelta,
+)
+from potagent.providers.llamacpp.client import LlamaClient
+from potagent.providers.types import ModelProps, ThinkingCaps
+from potagent.tui.app import InlineTUI
+from potagent.tui.commands import (
+    format_bool_opt,
+    handle_slash,
+    thinking_caps_lines,
+    thinking_usage_text,
+)
+from test.providers.llamacpp.test_client import _mock_server
+from test.tui.helpers import keys_from_text
+
+
+def test_inline_tui_single_mode_model_notice() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+
+        scripted = iter(
+            [
+                *keys_from_text("/m"),
+                ("tab", ""),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(scripted, ("eof", "")),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        assert "Single-server mode: qwen-local" in out.getvalue()
+
+
+def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path))
+    (ws / "data.txt").write_text("secret_value=99\n", encoding="utf-8")
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+        step = 0
+
+        def fake_stream(*_args: object, **_kwargs: object) -> object:
+            nonlocal step
+            step += 1
+            if step == 1:
+                yield ToolCallDelta(
+                    index=0,
+                    id="tc_1",
+                    name="read_file",
+                    arguments_delta='{"path": "data.txt"}',
+                )
+                yield StreamDone(finish_reason="tool_calls", usage=None)
+                return
+            yield TextDelta("Found secret_value=99.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+        keys = iter(
+            [
+                *keys_from_text("/tools"),
+                ("enter", ""),
+                *keys_from_text("/tools off"),
+                ("enter", ""),
+                *keys_from_text("/tools on"),
+                ("enter", ""),
+                *keys_from_text("check data.txt"),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (80, 26),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        output = out.getvalue()
+        assert "Agent tools (enabled" in output
+        assert "Agent tools disabled" in output
+        assert "Agent tools enabled." in output
+        assert "read_file" in output
+        assert "path: data.txt" in output
+        assert "secret_value=99" in output
+        assert "[ Copy ]" in output
+        assert "Found secret_value=99." in output
+        assert [m["role"] for m in tui.messages] == [
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+        ]
+        assert tui.messages[1]["tool_calls"][0]["function"]["name"] == "read_file"
+        assert "secret_value=99" in tui.messages[2]["content"]
+
+
+def test_tui_collapse_defaults_and_thinking_config_commands(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+    (ws / "a.txt").write_text("alpha\n", encoding="utf-8")
+    cfg_dir = Path(str(tmp_path)) / "cfg"
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+        step = 0
+        seen_extra: list[object] = []
+
+        def fake_stream(*_args: object, **kwargs: object) -> object:
+            nonlocal step
+            seen_extra.append(kwargs.get("extra_body"))
+            step += 1
+            if step == 1:
+                yield ReasoningDelta("internal thought")
+                yield ToolCallDelta(
+                    index=0,
+                    id="c1",
+                    name="read_file",
+                    arguments_delta='{"path": "a.txt"}',
+                )
+                yield StreamDone(finish_reason="tool_calls", usage=None)
+                return
+            yield TextDelta("All good.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+        keys = iter(
+            [
+                *keys_from_text("/thinking high"),
+                ("enter", ""),
+                *keys_from_text("/thinking preserve on"),
+                ("enter", ""),
+                *keys_from_text("/config"),
+                ("enter", ""),
+                *keys_from_text("go"),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(
+                server_url=url,
+                workspace=ws,
+                config_dir=cfg_dir,
+                agents_file=cfg_dir / "AGENTS.md",
+                project_agents_file=ws / "AGENTS.md",
+                collapse_thinking=True,
+                collapse_tools=True,
+            ),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (120, 32),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        output = out.getvalue()
+        assert "Thinking effort set to high." in output
+        assert "Preserve thinking enabled." in output
+        assert str(cfg_dir) in output
+        frame = tui._last_frame_plain
+        assert any("Thinking..." in ln for ln in frame)
+        assert all("internal thought" not in ln for ln in frame)
+        assert any("▸" in ln and "read_file" in ln for ln in frame)
+        assert all("[ Copy ]" not in ln for ln in frame)
+        assert seen_extra[0] == {
+            "reasoning_effort": "high",
+            "chat_template_kwargs": {
+                "reasoning_effort": "high",
+                "preserve_thinking": True,
+                "preserve_reasoning": True,
+            },
+        }
+        assert tui.messages[1]["reasoning_content"] == "internal thought"
+
+
+def test_tui_tab_enter_completion_and_model_switch_refreshes_thinking_caps(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+
+    qwen_caps = ThinkingCaps(
+        known=True,
+        supports_thinking=True,
+        supports_reasoning_effort=True,
+        supports_preserve_reasoning=True,
+        effort_levels=("low", "high", "xhigh"),
+        effort_rejected=("minimal", "medium", "max"),
+        default_enabled=True,
+        default_effort="high",
+        default_preserve=True,
+    )
+    plain_caps = ThinkingCaps(
+        known=True,
+        supports_thinking=False,
+        supports_reasoning_effort=False,
+        supports_preserve_reasoning=False,
+    )
+
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+
+        def fake_props_when_ready(target_id: str) -> ModelProps:
+            return ModelProps(
+                model_id=target_id,
+                n_ctx=131072,
+                thinking_caps=plain_caps if target_id != "model-a" else qwen_caps,
+            )
+
+        client.get_model_props_when_ready = fake_props_when_ready  # type: ignore[method-assign]
+
+        # 1) "/thinking ef" + Enter expands to "/thinking effort ",
+        #    "xh" + Tab -> "/thinking effort xhigh", Enter executes.
+        # 2) "/thinking preserve o" -> Down to "off" -> Tab + Enter disables preserve.
+        # 3) "/thinking effort medium" is rejected cleanly by model caps.
+        # 4) "/model 2" switches to gemma-3 and updates thinking_caps to plain_caps.
+        keys = iter(
+            [
+                *keys_from_text("/thinking ef"),
+                ("enter", ""),
+                *keys_from_text("xh"),
+                ("tab", ""),
+                ("enter", ""),
+                *keys_from_text("/thinking preserve o"),
+                ("down", ""),
+                ("tab", ""),
+                ("enter", ""),
+                *keys_from_text("/thinking effort medium"),
+                ("enter", ""),
+                *keys_from_text("/model 2"),
+                ("enter", ""),
+                ("tick", ""),
+                ("tick", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="model-a",
+            n_ctx=32768,
+            thinking_caps=qwen_caps,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (120, 32),
+            clipboard_fn=lambda _t: None,
+        )
+        # Wait on background model load before quitting if needed.
+        orig_run_loop = tui._run_loop
+
+        def _wait_and_run(next_key, *, poll_stdin):
+            def _wrapped_key():
+                item = next_key()
+                if item[0] == "tick":
+                    tui._loading_done.wait(timeout=2.0)
+                return item
+
+            return orig_run_loop(_wrapped_key, poll_stdin=poll_stdin)
+
+        tui._run_loop = _wait_and_run  # type: ignore[method-assign]
+        tui.run()
+
+        output = out.getvalue()
+        assert "Thinking effort set to xhigh." in output
+        assert "Preserve thinking disabled." in output
+        assert (
+            "Unsupported effort 'medium'; supported for this model: "
+            "low, high, xhigh." in output
+        )
+        assert tui.config.thinking_effort == "xhigh"
+        assert tui.config.preserve_thinking is False
+        assert tui.thinking_caps == plain_caps
+        assert "does not support reasoning effort 'xhigh'" in output
+
+
+def test_thinking_format_and_caps_helpers() -> None:
+    assert format_bool_opt(True) == "on"
+    assert format_bool_opt(False) == "off"
+    assert format_bool_opt(None, True) == "default (on)"
+    assert format_bool_opt(None, False) == "default (off)"
+    assert format_bool_opt(None) == "default"
+
+    unknown_caps = ThinkingCaps()
+    assert thinking_caps_lines(unknown_caps) == []
+    assert "Usage: /thinking [" in thinking_usage_text(unknown_caps)
+
+    rich_caps = ThinkingCaps(
+        known=True,
+        supports_thinking=True,
+        supports_reasoning_effort=True,
+        supports_preserve_reasoning=False,
+        effort_levels=("low", "high"),
+        effort_rejected=("medium",),
+        default_enabled=True,
+        default_effort="high",
+        default_preserve=False,
+    )
+    usage = thinking_usage_text(rich_caps)
+    assert "effort <low|high|default>" in usage
+    assert "preserve" not in usage
+    lines = thinking_caps_lines(rich_caps)
+    assert "thinking=yes" in lines[0]
+    assert "effort=[low, high]" in lines[0]
+    assert "preserve=no" in lines[0]
+    assert "rejected effort: medium" in lines[1]
+    assert "enabled=on" in lines[2]
+
+
+def test_handle_slash_exit_unknown_and_single_mode_unload() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            clipboard_fn=lambda _t: None,
+        )
+
+        def nk() -> tuple[str, str]:
+            return ("eof", "")
+
+        assert handle_slash(tui, "/exit", nk) is False
+        assert handle_slash(tui, "/quit", nk) is False
+
+        assert handle_slash(tui, "/bogus", nk) is True
+        assert any("Unknown command '/bogus'" in e.text for e in tui._chat_entries)
+
+        assert handle_slash(tui, "/unload qwen-local", nk) is True
+        assert any(
+            "/unload is only available in router mode." in e.text
+            for e in tui._chat_entries
+        )
+
+
+def test_props_without_model_in_router_mode_does_not_crash() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model=None,
+            n_ctx=None,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        appended: list[str] = []
+        tui._append_chat = lambda *lines: appended.extend(lines)  # type: ignore[method-assign]
+
+        assert handle_slash(tui, "/props", lambda: ("eof", "")) is True
+        assert any("No model selected" in ln for ln in appended)
+
+
+def test_numeric_command_arguments_reject_non_ascii_digits() -> None:
+    from potagent.tui.completions import parse_index, resolve_model_arg
+
+    sup2 = chr(0xB2)  # superscript two: str.isdigit() is True, int() raises
+    assert parse_index("12") == 12
+    assert parse_index("0") == 0
+    assert parse_index(sup2) is None
+    assert parse_index("") is None
+    assert parse_index("-1") is None
+    assert parse_index("9" * 5000) is None
+
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        models = client.list_models()
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=models,
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        assert resolve_model_arg(sup2, models) == sup2
+        tui._tree.record_turn(
+            user_text="hi",
+            assistant_summary="hello",
+            messages=[],
+            chat_entries=[],
+            next_entry_id=1,
+        )
+        appended: list[str] = []
+        tui._append_chat = lambda *lines: appended.extend(lines)  # type: ignore[method-assign]
+
+        for cmd in (f"/context {sup2}", f"/tree {sup2}", "/context " + "9" * 5000):
+            assert handle_slash(tui, cmd, lambda: ("eof", "")) is True
+        joined = "\n".join(appended)
+        assert "Usage: /context" in joined
+        assert "Unknown tree node" in joined
+
+
+def test_tui_readonly_command_blocks_writes_and_updates_views(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+        step = 0
+        seen_tools_in_requests: list[list[str]] = []
+
+        def fake_stream(*_args: object, **kwargs: object) -> object:
+            nonlocal step
+            tools_arg = kwargs.get("tools") or []
+            seen_tools_in_requests.append(
+                [t["function"]["name"] for t in tools_arg]  # type: ignore[index]
+            )
+            step += 1
+            if step == 1:
+                yield ToolCallDelta(
+                    index=0,
+                    id="tc_w",
+                    name="write_file",
+                    arguments_delta='{"path": "blocked.txt", "content": "nope"}',
+                )
+                yield StreamDone(finish_reason="tool_calls", usage=None)
+                return
+            yield TextDelta("Write was blocked.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+        keys = iter(
+            [
+                *keys_from_text("/readonly"),
+                ("enter", ""),
+                *keys_from_text("/config"),
+                ("enter", ""),
+                *keys_from_text("/tools"),
+                ("enter", ""),
+                *keys_from_text("/readonly bogus"),
+                ("enter", ""),
+                *keys_from_text("try writing"),
+                ("enter", ""),
+                *keys_from_text("/readonly off"),
+                ("enter", ""),
+                *keys_from_text("/tools"),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        output = out.getvalue()
+        assert "Read-only mode enabled" in output
+        assert "read_only=on" in output
+        assert "Agent tools (enabled, read-only" in output
+        assert "Usage: /readonly [on|off]" in output
+        assert "Read-only mode disabled" in output
+        assert "read_file [read]:" in output
+        assert "write_file [write]:" in output
+        assert "run_shell [exec]:" in output
+        assert not (ws / "blocked.txt").exists()
+        assert "disabled in read-only mode" in tui.messages[2]["content"]
+        assert "write_file" not in seen_tools_in_requests[0]
+        assert "run_shell" not in seen_tools_in_requests[0]
+
+        # Footer reflects read-only badge when enabled and omits it when off.
+        tui._read_only = True
+        assert "read-only" in tui._build_footer().model_section
+        tui._read_only = False
+        assert "read-only" not in tui._build_footer().model_section

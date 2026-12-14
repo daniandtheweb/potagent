@@ -1,0 +1,618 @@
+"""Chat view expansion, footer assembly, and screen frame rendering."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from potagent.agent import implicit_system_prompt as agent_implicit_system_prompt
+from potagent.sessions import SessionSummary, list_sessions
+from potagent.tree import ChatEntry
+from potagent.tui.completions import get_completions
+from potagent.ui.ansi import (
+    ASSISTANT_MARKER,
+    BOLD,
+    CHAT_LEFT_PAD,
+    CYAN,
+    DIM,
+    GRAY,
+    GREEN,
+    ITALIC,
+    MAGENTA,
+    RESET,
+    SPINNER_FRAMES,
+    USER_BG,
+    USER_FG,
+    USER_MARKER,
+    YELLOW,
+    display_width,
+    format_elapsed,
+    wrap_ansi_lines,
+)
+from potagent.ui.markdown import (
+    CodeBlock,
+    ProseBlock,
+    TableBlock,
+    parse_markdown_blocks,
+    render_prose_lines,
+    render_table_lines,
+)
+from potagent.ui.panels import (
+    render_code_block,
+    render_context_panel,
+    render_todo_block,
+    render_tool_block,
+)
+from potagent.ui.prompt import CompletionItem, PromptFooter, render_prompt_block
+from potagent.ui.screen import render_full_screen
+from potagent.ui.selection import RowMeta
+
+if TYPE_CHECKING:
+    from potagent.tui.app import InlineTUI
+
+
+def implicit_system_prompt(tui: InlineTUI) -> str | None:
+    """Compute the implicit system prompt sent when messages lack one."""
+    return agent_implicit_system_prompt(
+        tui.messages,
+        tui.config.workspace,
+        tools_enabled=tui._tools_enabled,
+        agents_file=tui.config.agents_file,
+        project_agents_file=tui.config.project_agents_file,
+    )
+
+
+def format_user_block(tui: InlineTUI, text: str, cols: int) -> list[str]:
+    """Render a user prompt block with the turn marker on line 1."""
+    inner_w = max(1, cols - 2)
+    wrapped = wrap_ansi_lines(text.split("\n"), inner_w)
+    out: list[str] = []
+    for idx, raw_line in enumerate(wrapped):
+        if tui._use_color:
+            prefix = f"{BOLD}{CYAN}{USER_MARKER}{RESET}{USER_BG} " if idx == 0 else "  "
+            content = f"{prefix}{USER_FG}{raw_line}"
+            pad = " " * max(0, cols - display_width(content))
+            out.append(f"{USER_BG}{content}{pad}{RESET}")
+        else:
+            prefix = f"{USER_MARKER} " if idx == 0 else "  "
+            out.append(f"{prefix}{raw_line}")
+    return out
+
+
+def _stamp_assistant_marker(tui: InlineTUI, lines: list[str]) -> bool:
+    pad = " " * CHAT_LEFT_PAD
+    marker = f"{tui._c(f'{BOLD}{MAGENTA}', ASSISTANT_MARKER)} "
+    for idx, line in enumerate(lines):
+        if line.startswith(pad):
+            lines[idx] = marker + line[CHAT_LEFT_PAD:]
+            return True
+    return False
+
+
+def _turn_final_assistant_indices(
+    entries: list[ChatEntry],
+    *,
+    has_streaming_text: bool,
+) -> set[int]:
+    marked: set[int] = set()
+    cur_last: int | None = None
+    for idx, entry in enumerate(entries):
+        if entry.kind == "user":
+            if cur_last is not None:
+                marked.add(cur_last)
+                cur_last = None
+        elif entry.kind == "assistant":
+            cur_last = idx
+    if cur_last is not None and not has_streaming_text:
+        marked.add(cur_last)
+    return marked
+
+
+def render_pad_lines(
+    lines: list[str],
+    wrap_w: int,
+    *,
+    thinking_id: int | None = None,
+) -> tuple[list[str], list[RowMeta]]:
+    """Wrap ANSI lines with CHAT_LEFT_PAD and matching RowMeta entries."""
+    pad = " " * CHAT_LEFT_PAD
+    wrapped = wrap_ansi_lines(lines, wrap_w)
+    out_lines: list[str] = []
+    out_meta: list[RowMeta] = []
+    for line in wrapped:
+        out_lines.append(f"{pad}{line}" if line else "")
+        out_meta.append(RowMeta(min_col=CHAT_LEFT_PAD, thinking_id=thinking_id))
+    return out_lines, out_meta
+
+
+def render_stats_line(text: str, cols: int) -> tuple[list[str], list[RowMeta]]:
+    """Render a right-aligned quiet stats line with symmetric outer margin."""
+    text_w = display_width(text)
+    max_w = max(1, cols - CHAT_LEFT_PAD * 2)
+    if text_w <= max_w:
+        left_pad = cols - CHAT_LEFT_PAD - text_w
+        return [" " * left_pad + text], [RowMeta(min_col=left_pad)]
+    return render_pad_lines([text], max(1, cols - CHAT_LEFT_PAD))
+
+
+def render_thinking_block(
+    tui: InlineTUI,
+    text: str,
+    cols: int,
+    *,
+    thinking_id: int,
+    collapsed: bool,
+) -> tuple[list[str], list[RowMeta]]:
+    """Render a collapsible reasoning block."""
+    wrap_w = max(1, cols - CHAT_LEFT_PAD)
+    style = f"{GRAY}{ITALIC}"
+    if collapsed:
+        return render_pad_lines(
+            [tui._c(style, "Thinking...")],
+            wrap_w,
+            thinking_id=thinking_id,
+        )
+    gray_lines = [tui._c(style, line) if line else "" for line in text.split("\n")]
+    return render_pad_lines(gray_lines, wrap_w, thinking_id=thinking_id)
+
+
+def _render_markdown_code(
+    tui: InlineTUI,
+    block: CodeBlock,
+    cols: int,
+    bid: str,
+    *,
+    id_prefix: str,
+) -> tuple[list[str], list[RowMeta]]:
+    now = tui._clock_fn()
+    tui._code_contents[bid] = block.code
+    follow_tail = (id_prefix == "stream" and bid not in tui._code_unpinned) or (
+        bid in tui._code_snap_bottom
+    )
+    c_lines, c_meta, clamped, max_scroll = render_code_block(
+        block.code,
+        lang=block.lang,
+        width=cols,
+        scroll_offset=tui._code_scrolls.get(bid, 0),
+        copied=tui._is_block_copied(bid, now),
+        use_color=tui._use_color,
+        block_id=bid,
+        follow_tail=follow_tail,
+    )
+    tui._code_snap_bottom.discard(bid)
+    tui._code_scrolls[bid] = clamped
+    tui._code_max_scrolls[bid] = max_scroll
+    return c_lines, c_meta
+
+
+def render_assistant_blocks(
+    tui: InlineTUI,
+    text: str,
+    cols: int,
+    *,
+    id_prefix: str,
+) -> tuple[list[str], list[RowMeta]]:
+    """Expand assistant markdown into wrapped display lines and row metadata."""
+    expanded: list[str] = []
+    meta: list[RowMeta] = []
+    wrap_w = max(1, cols - CHAT_LEFT_PAD)
+    code_idx = 0
+
+    for block in parse_markdown_blocks(text):
+        match block:
+            case ProseBlock():
+                prose_lines = render_prose_lines(
+                    block.text,
+                    use_color=tui._use_color,
+                    max_width=wrap_w,
+                )
+                p_lines, p_meta = render_pad_lines(prose_lines, wrap_w)
+                expanded.extend(p_lines)
+                meta.extend(p_meta)
+            case CodeBlock():
+                bid = f"{id_prefix}:c{code_idx}"
+                code_idx += 1
+                c_lines, c_meta = _render_markdown_code(
+                    tui, block, cols, bid, id_prefix=id_prefix
+                )
+                expanded.extend(c_lines)
+                meta.extend(c_meta)
+            case TableBlock():
+                t_lines = render_table_lines(
+                    block,
+                    max_width=max(20, cols - CHAT_LEFT_PAD),
+                    use_color=tui._use_color,
+                )
+                pad_prefix = " " * CHAT_LEFT_PAD
+                for t_line in t_lines:
+                    expanded.append(pad_prefix + t_line)
+                    meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+
+    return expanded, meta
+
+
+def _render_tool_entry(
+    tui: InlineTUI, entry: ChatEntry, cols: int
+) -> tuple[list[str], list[RowMeta]]:
+    now = tui._clock_fn()
+    bid = f"t{entry.entry_id}"
+    spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
+    is_running_active = (
+        entry.tool_status == "running" and entry is tui._active_tool_entry
+    )
+    live_elapsed = (
+        max(0.0, now - tui._active_tool_started_at)
+        if is_running_active
+        else entry.tool_elapsed
+    )
+    t_lines, t_meta, clamped, max_scroll, copy_txt = render_tool_block(
+        name=entry.tool_name,
+        arguments_raw=entry.tool_args,
+        output=entry.tool_output,
+        status=entry.tool_status or "ok",
+        elapsed=live_elapsed,
+        spinner_char=spin,
+        width=cols,
+        scroll_offset=tui._code_scrolls.get(bid, 0),
+        copied=tui._is_block_copied(bid, now),
+        use_color=tui._use_color,
+        block_id=bid,
+        follow_tail=(is_running_active and bid not in tui._code_unpinned),
+        collapsed=entry.collapsed,
+    )
+    tui._store_block_state(bid, copy_txt, clamped, max_scroll)
+    return t_lines, t_meta
+
+
+def _render_context_entry(
+    tui: InlineTUI, entry: ChatEntry, cols: int
+) -> tuple[list[str], list[RowMeta]]:
+    now = tui._clock_fn()
+    bid = f"x{entry.entry_id}"
+    x_lines, x_meta, clamped, max_scroll, copy_txt = render_context_panel(
+        title=entry.title or "Context",
+        body=entry.text,
+        width=cols,
+        scroll_offset=tui._code_scrolls.get(bid, 0),
+        copied=tui._is_block_copied(bid, now),
+        use_color=tui._use_color,
+        block_id=bid,
+        collapsed=entry.collapsed,
+    )
+    tui._store_block_state(bid, copy_txt, clamped, max_scroll)
+    return x_lines, x_meta
+
+
+def _render_chat_entry(
+    tui: InlineTUI, entry: ChatEntry, cols: int, wrap_w: int
+) -> tuple[list[str], list[RowMeta]]:
+    if entry.kind == "user":
+        u_lines = format_user_block(tui, entry.text, cols)
+        return u_lines, [RowMeta(min_col=0) for _ in u_lines]
+    if entry.kind == "thinking":
+        return render_thinking_block(
+            tui,
+            entry.text,
+            cols,
+            thinking_id=entry.entry_id,
+            collapsed=entry.collapsed,
+        )
+    if entry.kind == "assistant":
+        return render_assistant_blocks(
+            tui, entry.text, cols, id_prefix=f"e{entry.entry_id}"
+        )
+    if entry.kind == "tool":
+        return _render_tool_entry(tui, entry, cols)
+    if entry.kind == "context":
+        return _render_context_entry(tui, entry, cols)
+    if entry.kind == "stats":
+        if not tui.config.show_turn_stats:
+            return [], []
+        return render_stats_line(entry.text, cols)
+    return render_pad_lines([entry.text], wrap_w)
+
+
+def _render_streaming_tail(
+    tui: InlineTUI,
+    cols: int,
+    wrap_w: int,
+    expanded: list[str],
+    meta: list[RowMeta],
+) -> None:
+    if tui._streaming_reasoning:
+        t_lines, t_meta = render_thinking_block(
+            tui,
+            tui._streaming_reasoning,
+            cols,
+            thinking_id=-1,
+            collapsed=tui._streaming_thinking_collapsed,
+        )
+        expanded.extend(t_lines)
+        meta.extend(t_meta)
+        if tui._streaming_text or tui._streaming_tool_calls:
+            expanded.append("")
+            meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+
+    if tui._streaming_text:
+        a_lines, a_meta = render_assistant_blocks(
+            tui, tui._streaming_text, cols, id_prefix="stream"
+        )
+        _stamp_assistant_marker(tui, a_lines)
+        expanded.extend(a_lines)
+        meta.extend(a_meta)
+
+    if tui._streaming_tool_calls:
+        now = tui._clock_fn()
+        spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
+        for idx, (t_name, t_args) in enumerate(tui._streaming_tool_calls):
+            bid = f"stream:t{idx}"
+            t_lines, t_meta, clamped, max_scroll, copy_txt = render_tool_block(
+                name=t_name or "tool",
+                arguments_raw=t_args,
+                status="streaming",
+                spinner_char=spin,
+                width=cols,
+                scroll_offset=tui._code_scrolls.get(bid, 0),
+                copied=tui._is_block_copied(bid, now),
+                use_color=tui._use_color,
+                block_id=bid,
+                follow_tail=(bid not in tui._code_unpinned),
+                collapsed=(
+                    tui.config.collapse_tools ^ (bid in tui._toggled_stream_tools)
+                ),
+            )
+            tui._store_block_state(bid, copy_txt, clamped, max_scroll)
+            expanded.extend(t_lines)
+            meta.extend(t_meta)
+
+    if tui._active_activity:
+        spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
+        elapsed_s = max(0.0, tui._clock_fn() - tui._activity_started_at)
+        act_txt = f"{tui._active_activity} ({format_elapsed(elapsed_s)})"
+        line = f"{tui._c(CYAN, spin)} {tui._c(DIM, act_txt)}"
+        if expanded and expanded[-1] != "":
+            expanded.append("")
+            meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+        act_lines, act_meta = render_pad_lines([line], wrap_w)
+        expanded.extend(act_lines)
+        meta.extend(act_meta)
+
+
+def expand_chat_lines(tui: InlineTUI, cols: int) -> tuple[list[str], list[RowMeta]]:
+    """Expand finalized chat entries and live streaming buffers for display."""
+    expanded: list[str] = []
+    meta: list[RowMeta] = []
+    wrap_w = max(1, cols - CHAT_LEFT_PAD)
+    marked_indices = _turn_final_assistant_indices(
+        tui._chat_entries,
+        has_streaming_text=bool(tui._streaming_text),
+    )
+
+    for idx, entry in enumerate(tui._chat_entries):
+        e_lines, e_meta = _render_chat_entry(tui, entry, cols, wrap_w)
+        if idx in marked_indices:
+            _stamp_assistant_marker(tui, e_lines)
+        expanded.extend(e_lines)
+        meta.extend(e_meta)
+
+    _render_streaming_tail(tui, cols, wrap_w, expanded, meta)
+    return expanded, meta
+
+
+def active_completions(tui: InlineTUI) -> list[CompletionItem]:
+    """Compute slash-command completions for the current prompt text."""
+    if tui._completions_dismissed or not tui._prompt.text.startswith("/"):
+        return []
+    sessions: list[SessionSummary] | None = None
+    if tui._sessions_dir is not None and tui._prompt.text.lower().startswith(
+        ("/resume ", "/sessions ")
+    ):
+        sessions = list_sessions(
+            tui._sessions_dir,
+            workspace=tui.config.workspace,
+            all_workspaces=False,
+        ) or list_sessions(tui._sessions_dir, all_workspaces=True)
+    return get_completions(
+        tui._prompt.text,
+        models=tui.models,
+        router_mode=(tui.server.mode == "router"),
+        server_label=tui.server.display_label,
+        thinking_caps=tui.thinking_caps,
+        tree=tui._tree,
+        sessions=sessions,
+    )
+
+
+def _footer_thinking_parts(tui: InlineTUI) -> list[str]:
+    caps = tui.thinking_caps
+    if caps.supports_thinking is False:
+        return []
+    eff_enabled = (
+        tui.config.thinking_enabled
+        if tui.config.thinking_enabled is not None
+        else caps.default_enabled
+    )
+    eff_level = tui.config.thinking_effort or caps.default_effort
+    parts: list[str] = []
+    if eff_enabled is False:
+        parts.append(tui._c(DIM, "think:off"))
+    elif eff_level:
+        parts.append(tui._c(CYAN, f"think:{eff_level}"))
+    elif eff_enabled is True:
+        parts.append(tui._c(CYAN, "think:on"))
+    return parts
+
+
+def _footer_model_section(tui: InlineTUI, sep: str) -> str:
+    model_label = tui.active_model or "(no model)"
+    model_head = tui._c(f"{CYAN}{BOLD}", model_label)
+    parts = [model_head, *_footer_thinking_parts(tui)]
+    if not tui._tools_enabled:
+        parts.append(tui._c(YELLOW, "tools:off"))
+    elif tui._read_only:
+        parts.append(tui._c(YELLOW, "read-only"))
+    if tui.config.temperature is not None:
+        parts.append(tui._c(DIM, f"temp:{tui.config.temperature:g}"))
+    if tui.config.max_tokens is not None:
+        parts.append(tui._c(DIM, f"max:{tui.config.max_tokens}"))
+    return sep.join(parts)
+
+
+def _footer_perf_section(tui: InlineTUI, sep: str) -> str:
+    perf_parts: list[str] = []
+    if tui.last_prompt_per_sec:
+        perf_parts.append(tui._c(MAGENTA, f"pp {tui.last_prompt_per_sec:.1f} tok/s"))
+    if tui.last_tok_per_sec:
+        perf_parts.append(tui._c(GREEN, f"tg {tui.last_tok_per_sec:.1f} tok/s"))
+    return sep.join(perf_parts)
+
+
+def _footer_notice(tui: InlineTUI) -> str:
+    notice_parts: list[str] = []
+    if tui._tree.has_history() and (
+        tui._tree.branch_count() > 1 or tui._tree.current_id != tui._tree.latest_id
+    ):
+        notice_parts.append(f"tree:#{tui._tree.current_id}")
+    if tui._scroll_offset > 0:
+        notice_parts.append(f"↑{tui._scroll_offset} (Ctrl+End)")
+    if tui._status_note:
+        notice_parts.append(tui._status_note)
+    elif tui._hint_notice:
+        notice_parts.append(tui._hint_notice)
+    if tui._pending_prompts and (
+        not tui._status_note or "queued" not in tui._status_note
+    ):
+        notice_parts.append(f"{len(tui._pending_prompts)} queued")
+    return " • ".join(notice_parts)
+
+
+def build_footer(tui: InlineTUI) -> PromptFooter:
+    """Assemble the two-row footer metadata for the prompt box."""
+    sep = tui._c(DIM, " • ")
+    with tui._render_lock:
+        git_info = tui._git_info
+    return PromptFooter(
+        workspace=tui.config.workspace,
+        is_git_repo=git_info.is_repo,
+        git_branch=git_info.branch,
+        git_detached=git_info.detached,
+        model_section=_footer_model_section(tui, sep),
+        perf_section=_footer_perf_section(tui, sep),
+        used_tokens=tui.last_total_tokens,
+        n_ctx=tui.n_ctx,
+        compact_threshold=tui.config.compact_threshold,
+        notice=_footer_notice(tui),
+    )
+
+
+def render_frame(
+    tui: InlineTUI,
+    bottom_lines: list[str],
+    c_row: int,
+    c_col: int,
+) -> None:
+    """Render and flush a full terminal frame safely under the render lock."""
+    with tui._render_lock:
+        cols, rows = tui._get_size()
+        wrapped_chat, chat_meta = expand_chat_lines(tui, cols)
+        frame, offset, _max_scroll, plain_rows, frame_meta = render_full_screen(
+            wrapped_chat,
+            bottom_lines,
+            bottom_cursor_row=c_row,
+            bottom_cursor_col=c_col,
+            cols=cols,
+            rows=rows,
+            scroll_offset=tui._scroll_offset,
+            selection=tui._selection,
+            chat_meta=chat_meta,
+        )
+        tui._scroll_offset = offset
+        tui._last_frame_plain = plain_rows
+        tui._last_frame_meta = frame_meta
+        tui.out.write(frame)
+        tui.out.flush()
+
+
+def _compute_ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
+    if not items:
+        tui._completion_idx = 0
+        return ""
+    tui._completion_idx = max(0, min(tui._completion_idx, len(items) - 1))
+    if tui._prompt.cursor != len(tui._prompt.text):
+        return ""
+    cand = items[tui._completion_idx].insert_text
+    if cand.lower().startswith(tui._prompt.text.lower()) and len(cand) > len(
+        tui._prompt.text
+    ):
+        return cand[len(tui._prompt.text) :]
+    return ""
+
+
+def draw_prompt(tui: InlineTUI) -> None:
+    """Refresh git status, compose the bottom prompt/todo area, and draw."""
+    tui._refresh_git_info()
+    cols, rows = tui._get_size()
+    footer = tui._build_footer()
+    max_vis = max(1, min(6, rows // 3))
+    items = active_completions(tui)
+    ghost = _compute_ghost_text(tui, items)
+
+    lines, c_row, c_col = render_prompt_block(
+        tui._prompt,
+        width=cols,
+        footer=footer,
+        max_visible_rows=max_vis,
+        use_color=tui._use_color,
+        completions=items or None,
+        completion_idx=tui._completion_idx,
+        ghost_text=ghost,
+    )
+    with tui._render_lock:
+        todos_snap = list(tui._todos)
+        spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
+        is_active = tui._active_activity is not None
+    if todos_snap:
+        todo_max = max(2, min(8, rows // 4))
+        todo_lines = render_todo_block(
+            todos_snap,
+            width=cols,
+            max_visible=todo_max,
+            spinner_char=spin,
+            active=is_active,
+            use_color=tui._use_color,
+        )
+        lines = [*todo_lines, *lines]
+        c_row += len(todo_lines)
+    tui._render_frame(lines, c_row, c_col)
+
+
+def finalize_stream_code_blocks(
+    tui: InlineTUI,
+    entry_id: int | None,
+    assistant_text: str,
+) -> None:
+    """Promote unpinned stream code-block scroll offsets to finalized entry IDs."""
+    with tui._render_lock:
+        if entry_id is not None and assistant_text:
+            n_blocks = sum(
+                1
+                for b in parse_markdown_blocks(assistant_text)
+                if isinstance(b, CodeBlock)
+            )
+            for idx in range(n_blocks):
+                s_key = f"stream:c{idx}"
+                e_key = f"e{entry_id}:c{idx}"
+                if s_key in tui._code_unpinned:
+                    tui._code_scrolls[e_key] = tui._code_scrolls.pop(s_key, 0)
+                else:
+                    tui._code_scrolls.pop(s_key, None)
+                    tui._code_snap_bottom.add(e_key)
+        for store in (
+            tui._code_scrolls,
+            tui._code_max_scrolls,
+            tui._code_contents,
+        ):
+            for key in [k for k in store if k.startswith("stream:")]:
+                del store[key]
+        tui._code_unpinned = {
+            k for k in tui._code_unpinned if not k.startswith("stream:")
+        }

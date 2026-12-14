@@ -1,0 +1,81 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.13"
+
+      - name: Verify tag matches package version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          uv run --no-sync python -c '
+          import os, sys, tomllib
+          from pathlib import Path
+
+          sys.path.insert(0, "src")
+          from potagent import __version__
+
+          tag = os.environ["TAG_NAME"]
+          tag_ver = tag.removeprefix("v")
+          pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text("utf-8"))["project"]["version"]
+          if pyproject_ver != __version__:
+              raise SystemExit(f"Version mismatch: pyproject.toml={pyproject_ver!r} != __version__={__version__!r}")
+          if tag_ver != pyproject_ver:
+              raise SystemExit(f"Tag {tag!r} does not match package version {pyproject_ver!r}")
+          print(f"Verified release version {pyproject_ver}")
+          '
+
+      - name: Install dependencies and verify
+        run: |
+          uv sync --locked
+          uv run ruff check .
+          uv run pytest
+
+      - name: Build distributions
+        run: |
+          uv build
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+
+      - name: Update release branch
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            COMMIT_SHA="$(git rev-parse "${TAG_NAME}^{commit}")"
+            git push --force origin "${COMMIT_SHA}:refs/heads/release"
+          else
+            echo "Skipping release branch update for pre-release tag $TAG_NAME"
+          fi
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          EXTRA_ARGS=()
+          if [[ ! "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            EXTRA_ARGS+=(--prerelease)
+          fi
+          gh release create "$TAG_NAME" dist/* \
+            --title "$TAG_NAME" \
+            --generate-notes \
+            --verify-tag \
+            "${EXTRA_ARGS[@]}"

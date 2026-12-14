@@ -1,0 +1,420 @@
+"""Tests for InlineTUI lifecycle, palette styling, and key loop."""
+
+from __future__ import annotations
+
+import io
+
+from potagent.config import Config
+from potagent.providers.events import StreamDone, TextDelta
+from potagent.providers.llamacpp.client import LlamaClient
+from potagent.tui.app import InlineTUI
+from potagent.tui.view import (
+    expand_chat_lines,
+    format_user_block,
+    render_thinking_block,
+)
+from potagent.ui.ansi import (
+    ASSISTANT_MARKER,
+    ITALIC,
+    USER_BG,
+    USER_FG,
+    USER_MARKER,
+    display_width,
+    strip_ansi,
+)
+from test.providers.llamacpp.test_client import _mock_server
+from test.tui.helpers import keys_from_text
+
+
+def test_inline_tui_user_style_copy_and_command_completion() -> None:
+    with _mock_server("router") as (url, state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+        copied: list[str] = []
+
+        queue: list[tuple[str, str]] = [
+            *keys_from_text("hello"),
+            ("enter", ""),
+        ]
+        phase = 0
+
+        def next_key() -> tuple[str, str]:
+            nonlocal phase
+            if queue:
+                return queue.pop(0)
+            if phase == 0:
+                phase = 1
+                row_idx = next(
+                    i
+                    for i, line in enumerate(tui._last_frame_plain)
+                    if f"{USER_MARKER} hello" in line
+                )
+                row1 = row_idx + 1
+                queue.extend(
+                    [
+                        ("mouse", f"<0;1;{row1}M"),
+                        ("mouse", f"<32;7;{row1}M"),
+                        ("mouse", f"<0;7;{row1}m"),
+                        ("mouse", f"<64;5;{row1}M"),
+                        ("mouse", f"<65;5;{row1}M"),
+                        # Test /mo + Enter -> opens /model picker; Esc closes
+                        *keys_from_text("/mo"),
+                        ("enter", ""),
+                        ("esc", ""),
+                        # Test /model gem + Tab + Enter -> starts async load
+                        *keys_from_text("/model gem"),
+                        ("tab", ""),
+                        ("enter", ""),
+                    ]
+                )
+                return queue.pop(0)
+            if phase == 1:
+                phase = 2
+                assert tui._loading_done.wait(timeout=5.0)
+                return ("tick", "")
+            if phase == 2:
+                phase = 3
+                return ("ctrl+d", "")
+            return ("eof", "")
+
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="model-a",
+            n_ctx=32768,
+            out=out,
+            key_reader=next_key,
+            size_fn=lambda: (100, 24),
+            clipboard_fn=copied.append,
+        )
+        tui.run()
+
+        output = out.getvalue()
+        assert "you >" not in output
+        assert "[thinking]" not in output
+        assert copied == [f"{USER_MARKER} hello"]
+        assert "Copied 7 chars" in output
+        assert "Select Model" in output
+        assert "Let me think." in output
+        assert "Hello world!" in output
+        assert tui.messages == [
+            {"role": "user", "content": "hello"},
+            {"role": "assistant", "content": "Hello world!"},
+        ]
+        target = "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"
+        assert tui.active_model == target
+        assert tui.n_ctx == 32768
+        assert any(
+            req[0] == "POST"
+            and req[1] == "/models/load"
+            and req[3] == {"model": target}
+            for req in state.requests
+        )
+
+        # Verify colored user block styling puts USER_MARKER only on line 1.
+        tui._use_color = True
+        styled_rows = format_user_block(tui, "hello", cols=40)
+        assert len(styled_rows) == 1
+        assert USER_BG in styled_rows[0]
+        assert USER_FG in styled_rows[0]
+        assert USER_MARKER in styled_rows[0]
+        assert strip_ansi(styled_rows[0]).rstrip() == f"{USER_MARKER} hello"
+        assert display_width(styled_rows[0]) == 40
+
+        multi_rows = format_user_block(tui, "line 1\nline 2", cols=40)
+        assert len(multi_rows) == 2
+        assert strip_ansi(multi_rows[0]).rstrip() == f"{USER_MARKER} line 1"
+        assert strip_ansi(multi_rows[1]).rstrip() == "  line 2"
+        assert all(display_width(r) == 40 for r in multi_rows)
+
+
+def test_double_ctrl_c_to_exit() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+
+        # First ctrl+c at t=1.0 -> prompt to press again.
+        # Second ctrl+c at t=4.0 (> 1.5s) -> still running, resets window.
+        # Third ctrl+c at t=4.5 (<= 1.5s) -> exits before reaching eof.
+        times = iter([1.0, 4.0, 4.5])
+        keys = iter(
+            [
+                ("ctrl+c", ""),
+                ("ctrl+c", ""),
+                ("ctrl+c", ""),
+                *keys_from_text("should_not_run"),
+                ("eof", ""),
+            ]
+        )
+
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+            clock_fn=lambda: next(times),
+        )
+        tui.run()
+
+        assert "Press Ctrl+C again to exit" in out.getvalue()
+        assert tui._prompt.text == ""
+
+
+def test_assistant_markdown_table_renders_within_width() -> None:
+    table_md = "\n".join(
+        [
+            "Features Included",
+            "",
+            "| Section | What It Tests |",
+            "|---------|--------------|",
+            "| Counter | Click handlers, state management, button interactions |",
+            "| Form | Input validation, required fields, "
+            "form submission with preventDefault() |",
+            "| Progress Bar | CSS transitions, dynamic style updates |",
+            "| Event Output | Timestamped logging panel, alert() dialogs |",
+        ]
+    )
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        out = io.StringIO()
+
+        def fake_stream(*_args: object, **_kwargs: object) -> object:
+            yield TextDelta(table_md)
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+        keys = iter([*keys_from_text("show table"), ("enter", ""), ("ctrl+d", "")])
+
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (64, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        frame = tui._last_frame_plain
+        assert any(ln.startswith("  ╭") and "┬" in ln for ln in frame)
+        assert any(ln.startswith("  ├") and "┼" in ln for ln in frame)
+        assert any(ln.startswith("  ╰") and "┴" in ln for ln in frame)
+        assert any("Progress Bar" in ln for ln in frame)
+        assert any("preventDefault()" in ln for ln in frame)
+        assert all(len(ln) <= 64 for ln in frame)
+
+
+def test_colors_use_terminal_palette_only(monkeypatch: object) -> None:
+    import potagent.tui.app as tui_mod
+    import potagent.ui.ansi as term_mod
+    import potagent.ui.markdown as md
+
+    assert USER_BG == "\033[48;5;237m"
+    assert USER_FG == "\033[38;5;231m"
+    for mod in (tui_mod, term_mod, md):
+        for name, val in vars(mod).items():
+            if name in ("USER_BG", "USER_FG"):
+                continue
+            if isinstance(val, str) and val.startswith("\033["):
+                assert "\033[38;" not in val
+                assert "\033[48;" not in val
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+
+        class FakeTTY(io.StringIO):
+            def isatty(self) -> bool:
+                return True
+
+        monkeypatch.delenv("NO_COLOR", raising=False)  # type: ignore[attr-defined]
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=8192,
+            out=FakeTTY(),
+            key_reader=lambda: ("ctrl+d", ""),
+        )
+        assert tui._use_color is True
+        user_lines = format_user_block(tui, "hello world", 40)
+        assert USER_BG in user_lines[0]
+        assert USER_FG in user_lines[0]
+        assert USER_MARKER in user_lines[0]
+
+        monkeypatch.setenv("NO_COLOR", "1")  # type: ignore[attr-defined]
+        tui_no_color = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=8192,
+            out=FakeTTY(),
+            key_reader=lambda: ("ctrl+d", ""),
+        )
+        assert tui_no_color._use_color is False
+
+
+def test_right_arrow_completes_at_eol_and_moves_cursor_mid_line() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=server,
+            models=models,
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+
+        # Typing "/mo" and pressing Right at EOL accepts "/model".
+        for kind, val in [*keys_from_text("/mo"), ("right", "")]:
+            tui._process_key(kind, val, lambda: ("eof", ""), poll_stdin=False)
+        assert tui._prompt.text == "/model"
+        assert tui._prompt.cursor == len("/model")
+
+        # When cursor is not at EOL, Right moves cursor instead of completing;
+        # pressing Right again once at EOL accepts the completion.
+        tui._prompt.clear()
+        for kind, val in [*keys_from_text("/mo"), ("left", ""), ("right", "")]:
+            tui._process_key(kind, val, lambda: ("eof", ""), poll_stdin=False)
+        assert tui._prompt.text == "/mo"
+        assert tui._prompt.cursor == len("/mo")
+
+        tui._process_key("right", "", lambda: ("eof", ""), poll_stdin=False)
+        assert tui._prompt.text == "/model"
+        assert tui._prompt.cursor == len("/model")
+
+
+def test_assistant_marker_appears_once_per_llm_turn() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        tui = InlineTUI(
+            config=Config(server_url=url, collapse_thinking=True),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+
+        # Turn 1: thinking + tool + multiline final answer -> ✦ on final answer only.
+        tui._append_user("first")
+        tui._append_thinking("internal thought", collapsed=True)
+        t1 = tui._append_tool(
+            name="read_file", args_raw='{"path": "a.py"}', status="ok"
+        )
+        t1.tool_output = "ok"
+        tui._append_assistant("line one\nline two")
+
+        # Turn 2: pre-tool assistant text + tool + final answer -> ✦ on final answer.
+        tui._append_user("second")
+        tui._append_assistant("checking")
+        t2 = tui._append_tool(
+            name="read_file", args_raw='{"path": "b.py"}', status="ok"
+        )
+        t2.tool_output = "ok"
+        tui._append_assistant("alpha\nbeta")
+
+        lines, _meta = expand_chat_lines(tui, 80)
+        plain_lines = [strip_ansi(ln) for ln in lines]
+        marked = [ln for ln in plain_lines if ln.startswith(f"{ASSISTANT_MARKER} ")]
+        assert marked == [
+            f"{ASSISTANT_MARKER} line one",
+            f"{ASSISTANT_MARKER} alpha",
+        ]
+        assert "  Thinking..." in plain_lines
+        assert "  checking" in plain_lines
+        assert "  line two" in plain_lines
+        assert "  beta" in plain_lines
+
+        tui._use_color = True
+        col_lines, _ = render_thinking_block(
+            tui, "internal thought", 80, thinking_id=1, collapsed=True
+        )
+        exp_lines, _ = render_thinking_block(
+            tui, "internal thought", 80, thinking_id=1, collapsed=False
+        )
+        assert ITALIC in col_lines[0]
+        assert ITALIC in exp_lines[0]
+
+        tui._use_color = False
+        plain_exp, _ = render_thinking_block(
+            tui, "internal thought", 80, thinking_id=1, collapsed=False
+        )
+        assert ITALIC not in plain_exp[0]
+
+
+def test_enter_keeps_explicit_numeric_or_exact_argument() -> None:
+    from potagent.ui.prompt import CompletionItem
+
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+
+        def _submit(text: str, items: list[CompletionItem], idx: int = 0) -> str | None:
+            tui._prompt.text = text
+            tui._prompt.cursor = len(text)
+            tui._completion_idx = idx
+            return tui._resolve_submitted_text(items)
+
+        def _item(text: str) -> CompletionItem:
+            return CompletionItem(insert_text=text, label=text, detail="")
+
+        # "2" is model #2, not the first model whose id contains "2".
+        by_substr = [_item("/model alpha-2b")]
+        assert _submit("/model 2", by_substr) == "/model 2"
+        assert _submit("/unload #2", [_item("/unload alpha-2b")]) == "/unload #2"
+        assert _submit("/tree 2", [_item("/tree 1"), _item("/tree 2")]) == "/tree 2"
+
+        # An exactly typed id wins over a longer id highlighted by default...
+        both = [_item("/model beta-2"), _item("/model beta")]
+        assert _submit("/model beta", both) == "/model beta"
+        # ...unless the user moved the highlight themselves.
+        assert _submit("/model beta-2", both, idx=1) == "/model beta"
+
+        # A partial argument still takes the highlighted completion.
+        assert _submit("/model alp", by_substr) == "/model alpha-2b"
+        assert _submit("/mod", [_item("/model")]) == "/model"

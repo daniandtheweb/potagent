@@ -1,0 +1,326 @@
+"""ANSI color constants, display-width measurement, wrapping, and clipboard I/O."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unicodedata
+from typing import TextIO
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
+_TOKEN_RE = re.compile(r"(\x1b\[[0-9;?]*[ -/]*[@-~])")
+
+RESET = "\033[0m"
+BOLD = "\033[1m"
+DIM = "\033[2m"
+ITALIC = "\033[3m"
+UNDERLINE = "\033[4m"
+REV_ON = "\033[7m"
+REV_OFF = "\033[27m"
+STRIKE = "\033[9m"
+RED = "\033[31m"
+GREEN = "\033[32m"
+YELLOW = "\033[33m"
+MAGENTA = "\033[35m"
+CYAN = "\033[36m"
+GRAY = "\033[90m"
+BOLD_ITALIC = "\033[1;3m"
+USER_FG = "\033[38;5;231m"
+USER_BG = "\033[48;5;237m"
+
+CHAT_LEFT_PAD = 2
+USER_MARKER = "❱"
+ASSISTANT_MARKER = "●"
+SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def format_compact_tokens(count: int) -> str:
+    """Format a token count compactly (e.g. 12.4k or 1.2M)."""
+
+    def _scaled(value: float) -> str:
+        return f"{value:.1f}".rstrip("0").rstrip(".")
+
+    # Pick the unit after rounding, so 999,950 reads "1M" rather than "1000k".
+    if count >= 1_000 and round(count / 1_000, 1) < 1_000:
+        return _scaled(count / 1_000) + "k"
+    if count >= 1_000:
+        return _scaled(count / 1_000_000) + "M"
+    return str(count)
+
+
+def format_elapsed(seconds: float) -> str:
+    """Format an elapsed duration in seconds cleanly for footers and activity."""
+    secs = max(0.0, seconds)
+    # Compare the rounded value, so 59.96 reads "1m 0s" rather than "60.0s".
+    if round(secs, 1) < 60.0:
+        return f"{secs:.1f}s"
+    mins, rem = divmod(round(secs), 60)
+    if mins < 60:
+        return f"{mins}m {rem}s"
+    hours, mins = divmod(mins, 60)
+    return f"{hours}h {mins}m {rem}s"
+
+
+def strip_ansi(text: str) -> str:
+    """Remove ANSI CSI escape sequences from text."""
+    return _ANSI_RE.sub("", text)
+
+
+def char_width(ch: str) -> int:
+    """Return terminal display width of a single Unicode character."""
+    if not ch or ord(ch) < 32 or unicodedata.combining(ch):
+        return 0
+    # Non-spacing and enclosing marks have combining class 0 in many scripts
+    # (Thai, Devanagari vowel signs, variation selectors) but take no cell.
+    if unicodedata.category(ch) in ("Cf", "Mn", "Me"):
+        return 0
+    if 0x1F3FB <= ord(ch) <= 0x1F3FF:  # emoji skin-tone modifiers
+        return 0
+    return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def expand_tabs_ansi(text: str, tabsize: int = 4) -> str:
+    """Expand tabs to spaces at tabsize stops while ignoring ANSI CSI sequences."""
+    if "\t" not in text:
+        return text
+    step = max(1, tabsize)
+    out: list[str] = []
+    col = 0
+    for token in _TOKEN_RE.split(text):
+        if not token:
+            continue
+        if token.startswith("\x1b["):
+            out.append(token)
+            continue
+        for ch in token:
+            if ch == "\n":
+                out.append(ch)
+                col = 0
+            elif ch == "\t":
+                spaces = step - (col % step)
+                out.append(" " * spaces)
+                col += spaces
+            else:
+                out.append(ch)
+                col += char_width(ch)
+    return "".join(out)
+
+
+def display_width(text: str) -> int:
+    """Return terminal display width of text ignoring ANSI sequences."""
+    if "\t" in text:
+        text = expand_tabs_ansi(text)
+    return sum(char_width(ch) for ch in strip_ansi(text))
+
+
+def truncate_display(text: str, max_width: int, suffix: str = "…") -> str:
+    """Truncate plain text so its display width does not exceed max_width."""
+    if max_width <= 0:
+        return ""
+    if "\t" in text:
+        text = expand_tabs_ansi(text)
+    if display_width(text) <= max_width:
+        return text
+    suffix_w = display_width(suffix) if max_width > 1 else 0
+    limit = max(0, max_width - suffix_w)
+    out: list[str] = []
+    acc = 0
+    for ch in text:
+        w = char_width(ch)
+        if acc + w > limit:
+            break
+        out.append(ch)
+        acc += w
+    return "".join(out) + (suffix if suffix_w else "")
+
+
+def truncate_ansi(text: str, max_width: int, suffix: str = "…") -> str:
+    """Truncate ANSI-styled text so its display width does not exceed max_width."""
+    if max_width <= 0:
+        return ""
+    if "\t" in text:
+        text = expand_tabs_ansi(text)
+    if display_width(text) <= max_width:
+        return text
+    suffix_w = display_width(suffix) if max_width > 1 else 0
+    limit = max(0, max_width - suffix_w)
+    out: list[str] = []
+    acc = 0
+    has_ansi = False
+    stopped = False
+
+    for token in _TOKEN_RE.split(text):
+        if not token:
+            continue
+        if token.startswith("\x1b["):
+            has_ansi = True
+            out.append(token)
+            continue
+        for ch in token:
+            w = char_width(ch)
+            if acc + w > limit:
+                stopped = True
+                break
+            out.append(ch)
+            acc += w
+        if stopped:
+            break
+
+    if suffix_w and stopped:
+        out.append(suffix)
+    if has_ansi:
+        out.append(RESET)
+    return "".join(out)
+
+
+def pad_display(text: str, target_width: int) -> str:
+    """Pad text (which may contain ANSI escapes) with trailing spaces."""
+    if "\t" in text:
+        text = expand_tabs_ansi(text)
+    pad = max(0, target_width - display_width(text))
+    return text + (" " * pad)
+
+
+def _flush_at_last_space(
+    buf: list[tuple[str, int, str]],
+    last_space: int,
+    out: list[str],
+) -> tuple[list[tuple[str, int, str]], int, int | None]:
+    head = buf[:last_space]
+    tail = buf[last_space + 1 :]
+    head_sgr = head[-1][2] if head else ""
+    line_str = "".join(frag for frag, _, _ in head)
+    if head_sgr:
+        line_str += RESET
+    out.append(line_str)
+    new_buf = ([(head_sgr, 0, head_sgr)] if head_sgr else []) + tail
+    new_col = sum(w for _, w, _ in new_buf)
+    new_last_space: int | None = None
+    for pos, (frag, _, _) in enumerate(new_buf):
+        if frag == " ":
+            new_last_space = pos
+    return new_buf, new_col, new_last_space
+
+
+def _flush_hard_break(
+    buf: list[tuple[str, int, str]],
+    active_sgr: str,
+    out: list[str],
+) -> list[tuple[str, int, str]]:
+    line_str = "".join(frag for frag, _, _ in buf)
+    if active_sgr:
+        line_str += RESET
+    out.append(line_str)
+    return [(active_sgr, 0, active_sgr)] if active_sgr else []
+
+
+def _has_non_space_head(
+    buf: list[tuple[str, int, str]], last_space: int | None
+) -> bool:
+    if last_space is None:
+        return False
+    return any(w > 0 and frag != " " for frag, w, _ in buf[:last_space])
+
+
+def _wrap_line_word(line: str, limit: int) -> list[str]:
+    line = expand_tabs_ansi(line)
+    if not line or display_width(line) <= limit:
+        return [line]
+
+    out: list[str] = []
+    buf: list[tuple[str, int, str]] = []
+    col = 0
+    active_sgr = ""
+    last_space: int | None = None
+    did_wrap = False
+
+    for token in _TOKEN_RE.split(line):
+        if not token:
+            continue
+        if token.startswith("\x1b["):
+            if token.endswith("m"):
+                active_sgr = (
+                    "" if token in ("\x1b[0m", "\x1b[m") else active_sgr + token
+                )
+            buf.append((token, 0, active_sgr))
+            continue
+
+        for ch in token:
+            if did_wrap and col == 0 and ch == " ":
+                continue
+            cw = char_width(ch)
+            if col + cw > limit and any(w > 0 for _, w, _ in buf):
+                if ch != " " and _has_non_space_head(buf, last_space):
+                    assert last_space is not None
+                    buf, col, last_space = _flush_at_last_space(buf, last_space, out)
+                    did_wrap = True
+                if col + cw > limit and any(w > 0 for _, w, _ in buf):
+                    buf = _flush_hard_break(buf, active_sgr, out)
+                    col = 0
+                    last_space = None
+                    did_wrap = True
+                    if ch == " ":
+                        continue
+            if ch == " ":
+                last_space = len(buf)
+            buf.append((ch, cw, active_sgr))
+            col += cw
+
+    if buf:
+        out.append("".join(frag for frag, _, _ in buf))
+    return out or [""]
+
+
+def wrap_ansi_lines(lines: list[str], width: int) -> list[str]:
+    """Wrap ANSI-styled lines to <= width cells on word boundaries."""
+    limit = max(1, width)
+    wrapped: list[str] = []
+    for block in lines:
+        for logical in block.split("\n"):
+            wrapped.extend(_wrap_line_word(logical, limit))
+    return wrapped
+
+
+def copy_to_clipboard(
+    text: str,
+    out: TextIO,
+    *,
+    use_system_clipboard: bool = True,
+) -> None:
+    """Copy text to terminal (OSC 52) and system clipboard when available."""
+    if not text:
+        return
+
+    b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    with contextlib.suppress(OSError, ValueError):
+        out.write(f"\033]52;c;{b64}\007")
+        out.flush()
+
+    if not use_system_clipboard:
+        return
+
+    cmd: list[str] | None = None
+    if sys.platform == "darwin" and shutil.which("pbcopy"):
+        cmd = ["pbcopy"]
+    elif os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-copy"):
+        cmd = ["wl-copy"]
+    elif shutil.which("xclip"):
+        cmd = ["xclip", "-selection", "clipboard"]
+    elif shutil.which("xsel"):
+        cmd = ["xsel", "--clipboard", "--input"]
+
+    if cmd is not None:
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                cmd,
+                input=text.encode("utf-8"),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=False,
+                timeout=1.0,
+            )
