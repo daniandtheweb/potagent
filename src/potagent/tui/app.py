@@ -19,7 +19,12 @@ from potagent.paths import GitInfo, detect_git_info
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.llamacpp.thinking import merge_thinking_defaults
 from potagent.providers.types import ModelInfo, ServerInfo, ThinkingCaps
-from potagent.sessions import LoadedSession, SessionRecorder, load_session
+from potagent.sessions import (
+    LoadedSession,
+    SessionRecorder,
+    SessionSummary,
+    load_session,
+)
 from potagent.tools.registry import build_default_registry
 from potagent.tools.spec import TodoItem
 from potagent.tree import ChatEntry, ConversationTree
@@ -38,7 +43,7 @@ from potagent.ui.ansi import (
     truncate_display,
 )
 from potagent.ui.banner import render_banner, render_duomo_vecchio_icon
-from potagent.ui.input import TerminalError, _raw_input_mode, read_key
+from potagent.ui.input import TerminalError, TTYKeyReader, _raw_input_mode
 from potagent.ui.prompt import CompletionItem, PromptBuffer, PromptFooter
 from potagent.ui.selection import RowMeta, Selection
 
@@ -154,8 +159,21 @@ class InlineTUI:
         self._poll_stdin = False
         self._selection: Selection | None = None
         self._selecting = False
+        # Where a selection started, as a number of rows above the last chat
+        # line. The start then follows its text when the chat scrolls.
+        self._select_anchor: int | None = None
+        # The way the chat scrolls while a selection is dragged against the
+        # top (1) or the bottom (-1) of the chat, and when it last did
+        self._drag_edge = 0
+        self._autoscrolled_at = 0.0
+        # Rows of the last frame that show the chat
+        self._chat_height = 0
         self._last_frame_plain: list[str] = []
         self._last_frame_meta: list[RowMeta] = []
+        self._tty_reader: TTYKeyReader | None = None
+        # The sessions last listed for the /resume completions, and when
+        self._listed_sessions: list[SessionSummary] = []
+        self._sessions_listed_at = float("-inf")
         self._code_scrolls: dict[str, int] = {}
         self._code_contents: dict[str, str] = {}
         self._code_max_scrolls: dict[str, int] = {}
@@ -268,6 +286,14 @@ class InlineTUI:
         self._code_scrolls[bid] = clamped
         self._code_max_scrolls[bid] = max_scroll
 
+    def _clear_stream_buffers(self) -> None:
+        """Drop what the step being streamed has shown so far."""
+        self._streaming_reasoning = ""
+        self._streaming_text = ""
+        self._streaming_tool_calls.clear()
+        self._toggled_stream_tools.clear()
+        self._streaming_thinking_collapsed = self.config.collapse_thinking
+
     def _reset_view_caches(self) -> None:
         self._code_scrolls.clear()
         self._code_contents.clear()
@@ -275,11 +301,7 @@ class InlineTUI:
         self._code_unpinned.clear()
         self._code_snap_bottom.clear()
         self._copied_code_id = None
-        self._streaming_reasoning = ""
-        self._streaming_text = ""
-        self._streaming_tool_calls.clear()
-        self._toggled_stream_tools.clear()
-        self._streaming_thinking_collapsed = self.config.collapse_thinking
+        self._clear_stream_buffers()
         self._active_activity = None
         self._activity_started_at = 0.0
         self._active_tool_entry = None
@@ -452,12 +474,12 @@ class InlineTUI:
             )
 
         try:
+            reader = TTYKeyReader(fd, self._resize_flag, self._wake_flag)
+            self._tty_reader = reader
             with _raw_input_mode(fd, self.out):
-                self._run_loop(
-                    lambda: read_key(fd, self._resize_flag, self._wake_flag),
-                    poll_stdin=True,
-                )
+                self._run_loop(reader.read_next, poll_stdin=True)
         finally:
+            self._tty_reader = None
             if sigwinch is not None and old_sigwinch is not None:
                 signal.signal(sigwinch, old_sigwinch)
 
@@ -620,6 +642,7 @@ class InlineTUI:
         poll_stdin: bool,
     ) -> bool:
         if kind == "tick":
+            tui_mouse.autoscroll_selection(self)
             return True
         if kind == "mouse":
             self._handle_mouse(val)

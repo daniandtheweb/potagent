@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable, Sequence
 
 from potagent.tools.formatting import (
@@ -30,6 +31,10 @@ from potagent.ui.selection import RowMeta
 CODE_BLOCK_MAX_HEIGHT = 14
 TOOL_BLOCK_MAX_HEIGHT = 18
 CONTEXT_PANEL_MAX_HEIGHT = 18
+
+# How many boxes keep their wrapped rows. A frame shows a few rows of each
+# box, and without this it would wrap the whole body again to find them.
+_WRAPPED_BODIES = 16
 
 
 def _render_copy_bottom(
@@ -93,9 +98,30 @@ def _render_collapsed_panel_row(
     return [rendered], [meta0], 0, 0
 
 
+def _box_top(
+    title_styled: str,
+    title_w: int,
+    range_lbl: str,
+    box_w: int,
+    *,
+    use_color: bool,
+) -> str:
+    """The top border of a box: its title, then the scroll range if any."""
+    pad_left = " " * CHAT_LEFT_PAD
+    border_c = GRAY if use_color else ""
+    dim_c = DIM if use_color else ""
+    rst = RESET if use_color else ""
+    head = f"{pad_left}{border_c}╭─{rst}{title_styled}{border_c}"
+    if range_lbl:
+        fill = max(0, box_w - 4 - title_w - len(range_lbl))
+        return f"{head}{'─' * fill}{rst}{dim_c}{range_lbl}{rst}{border_c}─╮{rst}"
+    fill = max(0, box_w - 3 - title_w)
+    return f"{head}{'─' * fill}╮{rst}"
+
+
 def _render_scroll_box(
     *,
-    styled_rows: list[str],
+    rows: Sequence[str],
     box_w: int,
     scroll_offset: int,
     max_height: int,
@@ -105,12 +131,13 @@ def _render_scroll_box(
     follow_tail: bool,
     build_header: Callable[[int, str], tuple[str, tuple[int, int] | None]],
 ) -> tuple[list[str], list[RowMeta], int, int]:
+    """Box the rows that fit, rows being already wrapped to the box."""
     pad_left = " " * CHAT_LEFT_PAD
     inner_w = box_w - 4
     border_c = GRAY if use_color else ""
     rst = RESET if use_color else ""
 
-    all_rows = wrap_ansi_lines(styled_rows, inner_w) or [""]
+    all_rows = rows or [""]
     total = len(all_rows)
     visible_h = min(total, max(1, max_height))
     max_scroll = max(0, total - visible_h)
@@ -130,12 +157,11 @@ def _render_scroll_box(
 
     body_min = CHAT_LEFT_PAD + 2
     body_max = CHAT_LEFT_PAD + box_w - 3
+    body_meta = RowMeta(min_col=body_min, max_col=body_max, code_block_id=block_id)
     for row in visible:
         padded = pad_display(row, inner_w)
         lines.append(f"{pad_left}{border_c}│{rst} {padded} {border_c}│{rst}")
-        metas.append(
-            RowMeta(min_col=body_min, max_col=body_max, code_block_id=block_id)
-        )
+        metas.append(body_meta)
 
     bottom, bottom_meta = _render_copy_bottom(
         box_w, copied=copied, use_color=use_color, block_id=block_id
@@ -143,6 +169,13 @@ def _render_scroll_box(
     lines.append(bottom)
     metas.append(bottom_meta)
     return lines, metas, offset, max_scroll
+
+
+@functools.lru_cache(maxsize=_WRAPPED_BODIES)
+def _wrap_code(code: str, inner_w: int) -> tuple[str, ...]:
+    # A carriage return inside a row would send the cursor back to column 0.
+    norm_code = code.replace("\r\n", "\n").replace("\r", "\n")
+    return tuple(wrap_ansi_lines(norm_code.split("\n"), inner_w))
 
 
 def render_code_block(
@@ -158,11 +191,8 @@ def render_code_block(
     follow_tail: bool = False,
 ) -> tuple[list[str], list[RowMeta], int, int]:
     """Render a scrollable boxed code block with a bottom-right [ Copy ] button."""
-    pad_left = " " * CHAT_LEFT_PAD
     box_w = max(20, width - CHAT_LEFT_PAD)
-    border_c = GRAY if use_color else ""
     title_c = f"{CYAN}{BOLD}" if use_color else ""
-    dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
 
     def _build_header(bw: int, range_lbl: str) -> tuple[str, None]:
@@ -170,26 +200,17 @@ def render_code_block(
         overhead = (4 + len(range_lbl)) if range_lbl else 3
         lang_budget = max(1, min(max(4, bw // 2), bw - overhead - 2))
         lang_lbl = f" {truncate_display(lang or 'code', lang_budget)} "
-        if range_lbl:
-            fill_top = max(0, bw - 4 - display_width(lang_lbl) - len(range_lbl))
-            top = (
-                f"{pad_left}{border_c}╭─{rst}{title_c}{lang_lbl}{rst}"
-                f"{border_c}{'─' * fill_top}{rst}{dim_c}{range_lbl}{rst}"
-                f"{border_c}─╮{rst}"
-            )
-        else:
-            fill_top = max(0, bw - 3 - display_width(lang_lbl))
-            top = (
-                f"{pad_left}{border_c}╭─{rst}{title_c}{lang_lbl}{rst}"
-                f"{border_c}{'─' * fill_top}╮{rst}"
-            )
+        top = _box_top(
+            f"{title_c}{lang_lbl}{rst}",
+            display_width(lang_lbl),
+            range_lbl,
+            bw,
+            use_color=use_color,
+        )
         return top, None
 
-    # A carriage return inside a row would send the cursor back to column 0.
-    norm_code = code.replace("\r\n", "\n").replace("\r", "\n")
-    raw_lines = norm_code.split("\n") if norm_code else [""]
     return _render_scroll_box(
-        styled_rows=raw_lines,
+        rows=_wrap_code(code, box_w - 4),
         box_w=box_w,
         scroll_offset=scroll_offset,
         max_height=max_height,
@@ -245,6 +266,22 @@ def _build_tool_body(
                 raw_body.append(ol)
 
     return raw_body, "\n".join(copy_parts)
+
+
+@functools.lru_cache(maxsize=_WRAPPED_BODIES)
+def _wrap_tool_body(
+    name: str,
+    arguments_raw: str,
+    output: str,
+    status: str,
+    inner_w: int,
+    use_color: bool,
+) -> tuple[tuple[str, ...], str]:
+    """The wrapped rows of a tool box and the text its copy button gives."""
+    raw_body, copy_text = _build_tool_body(
+        name, arguments_raw, output, status, inner_w, use_color=use_color
+    )
+    return tuple(wrap_ansi_lines(raw_body, inner_w)), copy_text
 
 
 def _tool_status_meta(
@@ -334,17 +371,10 @@ def render_tool_block(
     collapsed: bool = False,
 ) -> tuple[list[str], list[RowMeta], int, int, str]:
     """Render a scrollable boxed tool call panel (or compacted single line)."""
-    pad_left = " " * CHAT_LEFT_PAD
     box_w = max(24, width - CHAT_LEFT_PAD)
-    inner_w = box_w - 4
-
-    border_c = GRAY if use_color else ""
     dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
 
-    raw_body, copy_text = _build_tool_body(
-        name, arguments_raw, output, status, inner_w, use_color=use_color
-    )
     icon_plain, icon_styled, state_txt = _tool_status_meta(
         status, elapsed, spinner_char, use_color=use_color
     )
@@ -362,7 +392,11 @@ def render_tool_block(
             use_color=use_color,
             block_id=block_id,
         )
-        return lines, metas, offset, max_scroll, copy_text
+        return lines, metas, offset, max_scroll, ""
+
+    rows, copy_text = _wrap_tool_body(
+        name, arguments_raw, output, status, box_w - 4, use_color
+    )
 
     def _build_header(bw: int, range_lbl: str) -> tuple[str, tuple[int, int]]:
         overhead = (len(range_lbl) + 5) if range_lbl else 4
@@ -378,26 +412,19 @@ def render_tool_block(
         else:
             title_body = raw_title
         chev_styled = f"{GRAY}▾{rst}" if use_color else "▾"
-        title_plain = f" ▾ {icon_plain} {raw_title} "
-        if range_lbl:
-            fill_top = max(0, bw - 4 - display_width(title_plain) - len(range_lbl))
-            top = (
-                f"{pad_left}{border_c}╭─{rst} {chev_styled} {icon_styled} "
-                f"{title_body} {border_c}{'─' * fill_top}{rst}{dim_c}{range_lbl}{rst}"
-                f"{border_c}─╮{rst}"
-            )
-        else:
-            fill_top = max(0, bw - 3 - display_width(title_plain))
-            top = (
-                f"{pad_left}{border_c}╭─{rst} {chev_styled} {icon_styled} "
-                f"{title_body} {border_c}{'─' * fill_top}╮{rst}"
-            )
+        top = _box_top(
+            f" {chev_styled} {icon_styled} {title_body} ",
+            display_width(f" ▾ {icon_plain} {raw_title} "),
+            range_lbl,
+            bw,
+            use_color=use_color,
+        )
         toggle_start = CHAT_LEFT_PAD + 3
         toggle_end = toggle_start + display_width(f"▾ {icon_plain} {raw_title}") - 1
         return top, (toggle_start, max(toggle_start, toggle_end))
 
     lines, metas, offset, max_scroll = _render_scroll_box(
-        styled_rows=raw_body,
+        rows=rows,
         box_w=box_w,
         scroll_offset=scroll_offset,
         max_height=max_height,
@@ -408,6 +435,23 @@ def render_tool_block(
         build_header=_build_header,
     )
     return lines, metas, offset, max_scroll, copy_text
+
+
+@functools.lru_cache(maxsize=_WRAPPED_BODIES)
+def _wrap_context_body(body: str, inner_w: int, use_color: bool) -> tuple[str, ...]:
+    styled_body: list[str] = []
+    for ln in body.splitlines() if body else ["(empty)"]:
+        if not use_color or not ln:
+            styled_body.append(ln)
+        elif ln.startswith("── "):
+            styled_body.append(f"{YELLOW}{ln}{RESET}")
+        elif ln.startswith("## "):
+            styled_body.append(f"{CYAN}{BOLD}{ln}{RESET}")
+        elif ln.startswith("Tip: "):
+            styled_body.append(f"{DIM}{ln}{RESET}")
+        else:
+            styled_body.append(ln)
+    return tuple(wrap_ansi_lines(styled_body, inner_w))
 
 
 def render_context_panel(
@@ -423,18 +467,14 @@ def render_context_panel(
     collapsed: bool = False,
 ) -> tuple[list[str], list[RowMeta], int, int, str]:
     """Render a scrollable, collapsible boxed context inspection panel."""
-    pad_left = " " * CHAT_LEFT_PAD
     box_w = max(24, width - CHAT_LEFT_PAD)
-    border_c = GRAY if use_color else ""
-    dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
 
     copy_text = body or ""
-    raw_lines = body.splitlines() if body else ["(empty)"]
     panel_title = title or "Context"
 
     if collapsed:
-        n_lines = len(raw_lines)
+        n_lines = len(body.splitlines()) if body else 1
         cnt_lbl = "1 line" if n_lines == 1 else f"{n_lines} lines"
         title_fit = truncate_display(panel_title, max(4, box_w - 4))
         chev_c = f"{GRAY}▸{rst}" if use_color else "▸"
@@ -450,19 +490,6 @@ def render_context_panel(
         )
         return lines, metas, offset, max_scroll, copy_text
 
-    styled_body: list[str] = []
-    for ln in raw_lines:
-        if not use_color or not ln:
-            styled_body.append(ln)
-        elif ln.startswith("── "):
-            styled_body.append(f"{YELLOW}{ln}{rst}")
-        elif ln.startswith("## "):
-            styled_body.append(f"{CYAN}{BOLD}{ln}{rst}")
-        elif ln.startswith("Tip: "):
-            styled_body.append(f"{dim_c}{ln}{rst}")
-        else:
-            styled_body.append(ln)
-
     def _build_header(bw: int, range_lbl: str) -> tuple[str, tuple[int, int]]:
         avail_title = max(
             1,
@@ -470,29 +497,22 @@ def render_context_panel(
             (bw - 4 - len(range_lbl) - 6) if range_lbl else (bw - 3 - 6),
         )
         title_vis = truncate_display(panel_title, avail_title)
-        title_plain = f" ▾ ◇ {title_vis} "
         chev_s = f"{GRAY}▾{rst}" if use_color else "▾"
         icon_s = f"{YELLOW}◇{rst}" if use_color else "◇"
         title_s = f"{YELLOW}{BOLD}{title_vis}{rst}" if use_color else title_vis
-        if range_lbl:
-            fill_top = max(0, bw - 4 - display_width(title_plain) - len(range_lbl))
-            top = (
-                f"{pad_left}{border_c}╭─{rst} {chev_s} {icon_s} {title_s} "
-                f"{border_c}{'─' * fill_top}{rst}{dim_c}{range_lbl}{rst}"
-                f"{border_c}─╮{rst}"
-            )
-        else:
-            fill_top = max(0, bw - 3 - display_width(title_plain))
-            top = (
-                f"{pad_left}{border_c}╭─{rst} {chev_s} {icon_s} {title_s} "
-                f"{border_c}{'─' * fill_top}╮{rst}"
-            )
+        top = _box_top(
+            f" {chev_s} {icon_s} {title_s} ",
+            display_width(f" ▾ ◇ {title_vis} "),
+            range_lbl,
+            bw,
+            use_color=use_color,
+        )
         toggle_start = CHAT_LEFT_PAD + 3
         toggle_end = toggle_start + display_width(f"▾ ◇ {title_vis}") - 1
         return top, (toggle_start, max(toggle_start, toggle_end))
 
     lines, metas, offset, max_scroll = _render_scroll_box(
-        styled_rows=styled_body,
+        rows=_wrap_context_body(body, box_w - 4, use_color),
         box_w=box_w,
         scroll_offset=scroll_offset,
         max_height=max_height,

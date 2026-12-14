@@ -472,3 +472,67 @@ def test_handle_mouse_ignores_invalid_and_unstarted_drag_release() -> None:
         assert handle_mouse(tui, "not-a-mouse-seq") is False
         assert handle_mouse(tui, "<32;5;5M") is False
         assert handle_mouse(tui, "<0;5;5m") is False
+
+
+def test_dragging_a_selection_to_the_top_scrolls_and_keeps_selecting() -> None:
+    from potagent.tui.mouse import autoscroll_selection
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        copied: list[str] = []
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 20),
+            clipboard_fn=copied.append,
+        )
+        tui._chat_entries.clear()
+        tui._append_chat(*(f"line {i}" for i in range(60)))
+        tui._draw_prompt()
+        chat_height = tui._chat_height
+        start = next(i for i, ln in enumerate(tui._last_frame_plain) if "line 58" in ln)
+
+        # Press on "line 58", then drag up to the first row of the chat.
+        tui._handle_mouse(f"<0;3;{start + 1}M")
+        tui._handle_mouse("<32;3;1M")
+        tui._draw_prompt()
+        assert tui._scroll_offset > 0
+        assert tui._wake_flag[0]
+
+        # Held there, the mouse reports nothing: the ticks scroll further.
+        for _ in range(10):
+            tui._autoscrolled_at = 0.0
+            assert autoscroll_selection(tui)
+            tui._draw_prompt()
+        assert tui._scroll_offset > chat_height
+        assert not any("line 58" in ln for ln in tui._last_frame_plain)
+        # Every chat row on screen is selected by now.
+        frame = tui.out.getvalue().rsplit("\033[H", 1)[1]  # type: ignore[attr-defined]
+        assert all("\033[7m" in row for row in frame.split("\n")[:chat_height])
+
+        top_line = tui._last_frame_plain[0].strip()
+        tui._handle_mouse("<0;3;1m")
+        lines = copied[-1].split("\n")
+        assert len(lines) > chat_height
+        assert lines[0] == top_line
+        first = int(top_line.split()[1])
+        assert lines[:-1] == [f"line {i}" for i in range(first, 58)]
+        assert lines[-1] == "l"
+
+        # Scrolling back down by dragging below the chat works the same way.
+        before = tui._scroll_offset
+        tui._handle_mouse(f"<0;3;{chat_height}M")
+        tui._autoscrolled_at = 0.0
+        tui._handle_mouse(f"<32;3;{chat_height + 2}M")
+        tui._draw_prompt()
+        assert tui._scroll_offset < before
+
+        # Without a held drag, a tick leaves the chat where it is.
+        tui._handle_mouse(f"<0;3;{chat_height}m")
+        tui._autoscrolled_at = 0.0
+        assert not autoscroll_selection(tui)

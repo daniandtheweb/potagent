@@ -20,6 +20,7 @@ from potagent.providers.events import (
     StreamDone,
     TextDelta,
     ToolCallDelta,
+    UsageProgress,
     UsageStats,
 )
 from potagent.providers.llamacpp.client import LlamaClient
@@ -105,6 +106,7 @@ AgentEvent = (
     | ReasoningDelta
     | TextDelta
     | ToolCallDelta
+    | UsageProgress
     | StepStreamFinished
     | ToolCallStarted
     | ToolCallFinished
@@ -394,7 +396,10 @@ class _AgentTurnRunner:
             extra_body=self.extra_body,
             cancel=self.cancel,
         ):
-            self._step_streamed_any = True
+            # A token count alone is not output: the step can still be
+            # retried after a context overflow
+            if not isinstance(event, UsageProgress):
+                self._step_streamed_any = True
             match event:
                 case ReasoningDelta():
                     reasoning_parts.append(event.text)
@@ -404,6 +409,8 @@ class _AgentTurnRunner:
                     yield event
                 case ToolCallDelta():
                     _accumulate_tool_call_delta(pending_calls, event)
+                    yield event
+                case UsageProgress():
                     yield event
                 case StreamDone():
                     finish_reason = event.finish_reason

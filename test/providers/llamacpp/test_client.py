@@ -17,6 +17,7 @@ from potagent.providers.events import (
     StreamDone,
     TextDelta,
     ToolCallDelta,
+    UsageProgress,
 )
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import (
@@ -446,6 +447,51 @@ def test_base_url_strips_trailing_v1() -> None:
         assert client.detect_server().mode == "single"
         events = list(client.stream_chat([{"role": "user", "content": "hi"}]))
         assert isinstance(events[-1], StreamDone)
+
+
+def test_stream_chat_reports_live_token_counts() -> None:
+    with _mock_server("single") as (url, state):
+        state.sse_chunks = [
+            # The prompt is still being read: its whole size is known already
+            {
+                "choices": [{"delta": {}}],
+                "prompt_progress": {"total": 40, "cache": 12, "processed": 20},
+            },
+            {
+                "choices": [{"delta": {}}],
+                "prompt_progress": {"total": 40, "cache": 12, "processed": 40},
+            },
+            {
+                "choices": [{"delta": {"content": "Hello "}}],
+                "timings": {"cache_n": 12, "prompt_n": 28, "predicted_n": 1},
+            },
+            {
+                "choices": [{"delta": {"content": "world!"}, "finish_reason": "stop"}],
+                "timings": {"cache_n": 12, "prompt_n": 28, "predicted_n": 2},
+            },
+            {
+                "choices": [],
+                "usage": {"prompt_tokens": 40, "completion_tokens": 2},
+                "timings": {"cache_n": 12, "prompt_n": 28, "predicted_n": 2},
+            },
+        ]
+        client = LlamaClient(url)
+        events = list(client.stream_chat([{"role": "user", "content": "hi"}]))
+
+        assert events[:-1] == [
+            UsageProgress(total_tokens=40),
+            UsageProgress(total_tokens=41),
+            TextDelta(text="Hello "),
+            UsageProgress(total_tokens=42),
+            TextDelta(text="world!"),
+        ]
+        assert isinstance(events[-1], StreamDone)
+        assert events[-1].usage is not None
+        assert events[-1].usage.total_tokens == 42
+
+        payload = next(req[3] for req in state.requests if req[0] == "POST")
+        assert payload["return_progress"] is True
+        assert payload["timings_per_token"] is True
 
 
 def test_stream_chat_raises_on_mid_stream_sse_error() -> None:

@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import functools
 import os
 import re
 import shutil
 import subprocess
 import sys
 import unicodedata
+from collections.abc import Iterator
 from typing import TextIO
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
@@ -34,6 +36,8 @@ USER_FG = "\033[38;5;231m"
 USER_BG = "\033[48;5;237m"
 
 CHAT_LEFT_PAD = 2
+# U+FE0F asks for the emoji form of the character before it
+_EMOJI_SELECTOR = "\ufe0f"
 USER_MARKER = "❱"
 ASSISTANT_MARKER = "●"
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -73,15 +77,38 @@ def strip_ansi(text: str) -> str:
 
 def char_width(ch: str) -> int:
     """Return terminal display width of a single Unicode character."""
-    if not ch or ord(ch) < 32 or unicodedata.combining(ch):
+    if not ch:
+        return 0
+    code = ord(ch)
+    if 32 <= code < 127:
+        return 1
+    if code < 32 or unicodedata.combining(ch):
         return 0
     # Non-spacing and enclosing marks have combining class 0 in many scripts
     # (Thai, Devanagari vowel signs, variation selectors) but take no cell.
     if unicodedata.category(ch) in ("Cf", "Mn", "Me"):
         return 0
-    if 0x1F3FB <= ord(ch) <= 0x1F3FF:  # emoji skin-tone modifiers
+    if 0x1F3FB <= code <= 0x1F3FF:  # emoji skin-tone modifiers
         return 0
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
+
+
+def iter_cells(text: str) -> Iterator[tuple[str, int]]:
+    """
+    Each character of text with the cells it takes on screen. Unlike
+    char_width it knows what comes before: an emoji variation selector
+    makes a narrow character two cells wide, and is counted as the second
+    one. Counting a cell too few would let a full row spill onto the next
+    line.
+    """
+    prev_w = 0
+    for ch in text:
+        if ch == _EMOJI_SELECTOR:
+            width = 1 if prev_w == 1 else 0
+            prev_w = 0
+        else:
+            width = prev_w = char_width(ch)
+        yield ch, width
 
 
 def expand_tabs_ansi(text: str, tabsize: int = 4) -> str:
@@ -97,7 +124,7 @@ def expand_tabs_ansi(text: str, tabsize: int = 4) -> str:
         if token.startswith("\x1b["):
             out.append(token)
             continue
-        for ch in token:
+        for ch, width in iter_cells(token):
             if ch == "\n":
                 out.append(ch)
                 col = 0
@@ -107,40 +134,26 @@ def expand_tabs_ansi(text: str, tabsize: int = 4) -> str:
                 col += spaces
             else:
                 out.append(ch)
-                col += char_width(ch)
+                col += width
     return "".join(out)
 
 
 def display_width(text: str) -> int:
     """Return terminal display width of text ignoring ANSI sequences."""
+    if not text:
+        return 0
     if "\t" in text:
         text = expand_tabs_ansi(text)
-    return sum(char_width(ch) for ch in strip_ansi(text))
+    plain = strip_ansi(text) if "\x1b" in text else text
+    if plain.isascii() and plain.isprintable():
+        return len(plain)
+    if _EMOJI_SELECTOR in plain:
+        return sum(width for _, width in iter_cells(plain))
+    return sum(char_width(ch) for ch in plain)
 
 
 def truncate_display(text: str, max_width: int, suffix: str = "…") -> str:
-    """Truncate plain text so its display width does not exceed max_width."""
-    if max_width <= 0:
-        return ""
-    if "\t" in text:
-        text = expand_tabs_ansi(text)
-    if display_width(text) <= max_width:
-        return text
-    suffix_w = display_width(suffix) if max_width > 1 else 0
-    limit = max(0, max_width - suffix_w)
-    out: list[str] = []
-    acc = 0
-    for ch in text:
-        w = char_width(ch)
-        if acc + w > limit:
-            break
-        out.append(ch)
-        acc += w
-    return "".join(out) + (suffix if suffix_w else "")
-
-
-def truncate_ansi(text: str, max_width: int, suffix: str = "…") -> str:
-    """Truncate ANSI-styled text so its display width does not exceed max_width."""
+    """Truncate text, ANSI-styled or plain, to at most max_width display cells."""
     if max_width <= 0:
         return ""
     if "\t" in text:
@@ -161,8 +174,7 @@ def truncate_ansi(text: str, max_width: int, suffix: str = "…") -> str:
             has_ansi = True
             out.append(token)
             continue
-        for ch in token:
-            w = char_width(ch)
+        for ch, w in iter_cells(token):
             if acc + w > limit:
                 stopped = True
                 break
@@ -250,10 +262,9 @@ def _wrap_line_word(line: str, limit: int) -> list[str]:
             buf.append((token, 0, active_sgr))
             continue
 
-        for ch in token:
+        for ch, cw in iter_cells(token):
             if did_wrap and col == 0 and ch == " ":
                 continue
-            cw = char_width(ch)
             if col + cw > limit and any(w > 0 for _, w, _ in buf):
                 if ch != " " and _has_non_space_head(buf, last_space):
                     assert last_space is not None
@@ -276,13 +287,18 @@ def _wrap_line_word(line: str, limit: int) -> list[str]:
     return out or [""]
 
 
+@functools.lru_cache(maxsize=4096)
+def _wrap_line_word_cached(line: str, limit: int) -> tuple[str, ...]:
+    return tuple(_wrap_line_word(line, limit))
+
+
 def wrap_ansi_lines(lines: list[str], width: int) -> list[str]:
     """Wrap ANSI-styled lines to <= width cells on word boundaries."""
     limit = max(1, width)
     wrapped: list[str] = []
     for block in lines:
         for logical in block.split("\n"):
-            wrapped.extend(_wrap_line_word(logical, limit))
+            wrapped.extend(_wrap_line_word_cached(logical, limit))
     return wrapped
 
 

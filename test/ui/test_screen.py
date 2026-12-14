@@ -37,7 +37,7 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
         assert display_width(line) <= 60
 
     chat = [f"line {i}" for i in range(15)]
-    frame, offset, max_scroll, plain, frame_meta = render_full_screen(
+    frame, offset, plain, frame_meta = render_full_screen(
         chat,
         bottom,
         bottom_cursor_row=b_row,
@@ -47,7 +47,6 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
         scroll_offset=0,
     )
     assert offset == 0
-    assert max_scroll == 10
     assert len(plain) == 10
     assert len(frame_meta) == 10
     assert not frame.endswith("\n")
@@ -64,7 +63,7 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
     assert "ctx" in strip_ansi(rendered_rows[8])
     assert "model-a" in strip_ansi(rendered_rows[9])
 
-    scrolled, s_offset, _, _, _ = render_full_screen(
+    scrolled, s_offset, _, _ = render_full_screen(
         chat,
         bottom,
         bottom_cursor_row=b_row,

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
 from potagent.agent import implicit_system_prompt as agent_implicit_system_prompt
@@ -44,10 +46,14 @@ from potagent.ui.panels import (
 )
 from potagent.ui.prompt import CompletionItem, PromptFooter, render_prompt_block
 from potagent.ui.screen import render_full_screen
-from potagent.ui.selection import RowMeta
+from potagent.ui.selection import RowMeta, clip_selection_start
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
+
+
+# The row metadata of plain chat text: selectable from the left padding on
+_PAD_META = RowMeta(min_col=CHAT_LEFT_PAD)
 
 
 def implicit_system_prompt(tui: InlineTUI) -> str | None:
@@ -88,23 +94,10 @@ def _stamp_assistant_marker(tui: InlineTUI, lines: list[str]) -> bool:
     return False
 
 
-def _turn_final_assistant_indices(
-    entries: list[ChatEntry],
-    *,
-    has_streaming_text: bool,
-) -> set[int]:
-    marked: set[int] = set()
-    cur_last: int | None = None
-    for idx, entry in enumerate(entries):
-        if entry.kind == "user":
-            if cur_last is not None:
-                marked.add(cur_last)
-                cur_last = None
-        elif entry.kind == "assistant":
-            cur_last = idx
-    if cur_last is not None and not has_streaming_text:
-        marked.add(cur_last)
-    return marked
+def _pad_prewrapped_lines(lines: list[str]) -> tuple[list[str], list[RowMeta]]:
+    pad = " " * CHAT_LEFT_PAD
+    padded = [f"{pad}{line}" if line else "" for line in lines]
+    return padded, [_PAD_META] * len(lines)
 
 
 def render_pad_lines(
@@ -114,14 +107,11 @@ def render_pad_lines(
     thinking_id: int | None = None,
 ) -> tuple[list[str], list[RowMeta]]:
     """Wrap ANSI lines with CHAT_LEFT_PAD and matching RowMeta entries."""
-    pad = " " * CHAT_LEFT_PAD
-    wrapped = wrap_ansi_lines(lines, wrap_w)
-    out_lines: list[str] = []
-    out_meta: list[RowMeta] = []
-    for line in wrapped:
-        out_lines.append(f"{pad}{line}" if line else "")
-        out_meta.append(RowMeta(min_col=CHAT_LEFT_PAD, thinking_id=thinking_id))
-    return out_lines, out_meta
+    padded, meta = _pad_prewrapped_lines(wrap_ansi_lines(lines, wrap_w))
+    if thinking_id is not None:
+        thinking_meta = RowMeta(min_col=CHAT_LEFT_PAD, thinking_id=thinking_id)
+        meta = [thinking_meta] * len(padded)
+    return padded, meta
 
 
 def render_stats_line(text: str, cols: int) -> tuple[list[str], list[RowMeta]]:
@@ -147,9 +137,7 @@ def render_thinking_block(
     style = f"{GRAY}{ITALIC}"
     if collapsed:
         return render_pad_lines(
-            [tui._c(style, "Thinking...")],
-            wrap_w,
-            thinking_id=thinking_id,
+            [tui._c(style, "Thinking...")], wrap_w, thinking_id=thinking_id
         )
     gray_lines = [tui._c(style, line) if line else "" for line in text.split("\n")]
     return render_pad_lines(gray_lines, wrap_w, thinking_id=thinking_id)
@@ -164,7 +152,6 @@ def _render_markdown_code(
     id_prefix: str,
 ) -> tuple[list[str], list[RowMeta]]:
     now = tui._clock_fn()
-    tui._code_contents[bid] = block.code
     follow_tail = (id_prefix == "stream" and bid not in tui._code_unpinned) or (
         bid in tui._code_snap_bottom
     )
@@ -179,8 +166,7 @@ def _render_markdown_code(
         follow_tail=follow_tail,
     )
     tui._code_snap_bottom.discard(bid)
-    tui._code_scrolls[bid] = clamped
-    tui._code_max_scrolls[bid] = max_scroll
+    tui._store_block_state(bid, block.code, clamped, max_scroll)
     return c_lines, c_meta
 
 
@@ -205,7 +191,7 @@ def render_assistant_blocks(
                     use_color=tui._use_color,
                     max_width=wrap_w,
                 )
-                p_lines, p_meta = render_pad_lines(prose_lines, wrap_w)
+                p_lines, p_meta = _pad_prewrapped_lines(prose_lines)
                 expanded.extend(p_lines)
                 meta.extend(p_meta)
             case CodeBlock():
@@ -222,10 +208,9 @@ def render_assistant_blocks(
                     max_width=max(20, cols - CHAT_LEFT_PAD),
                     use_color=tui._use_color,
                 )
-                pad_prefix = " " * CHAT_LEFT_PAD
-                for t_line in t_lines:
-                    expanded.append(pad_prefix + t_line)
-                    meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+                t_padded, t_meta = _pad_prewrapped_lines(t_lines)
+                expanded.extend(t_padded)
+                meta.extend(t_meta)
 
     return expanded, meta
 
@@ -256,7 +241,8 @@ def _render_tool_entry(
         copied=tui._is_block_copied(bid, now),
         use_color=tui._use_color,
         block_id=bid,
-        follow_tail=(is_running_active and bid not in tui._code_unpinned),
+        # At the bottom, like a code block, until the user scrolls it up
+        follow_tail=bid not in tui._code_unpinned,
         collapsed=entry.collapsed,
     )
     tui._store_block_state(bid, copy_txt, clamped, max_scroll)
@@ -287,7 +273,7 @@ def _render_chat_entry(
 ) -> tuple[list[str], list[RowMeta]]:
     if entry.kind == "user":
         u_lines = format_user_block(tui, entry.text, cols)
-        return u_lines, [RowMeta(min_col=0) for _ in u_lines]
+        return u_lines, [RowMeta()] * len(u_lines)
     if entry.kind == "thinking":
         return render_thinking_block(
             tui,
@@ -330,7 +316,7 @@ def _render_streaming_tail(
         meta.extend(t_meta)
         if tui._streaming_text or tui._streaming_tool_calls:
             expanded.append("")
-            meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+            meta.append(_PAD_META)
 
     if tui._streaming_text:
         a_lines, a_meta = render_assistant_blocks(
@@ -371,31 +357,70 @@ def _render_streaming_tail(
         line = f"{tui._c(CYAN, spin)} {tui._c(DIM, act_txt)}"
         if expanded and expanded[-1] != "":
             expanded.append("")
-            meta.append(RowMeta(min_col=CHAT_LEFT_PAD))
+            meta.append(_PAD_META)
         act_lines, act_meta = render_pad_lines([line], wrap_w)
         expanded.extend(act_lines)
         meta.extend(act_meta)
 
 
-def expand_chat_lines(tui: InlineTUI, cols: int) -> tuple[list[str], list[RowMeta]]:
-    """Expand finalized chat entries and live streaming buffers for display."""
+def expand_chat_lines(
+    tui: InlineTUI,
+    cols: int,
+    max_rows: int | None = None,
+) -> tuple[list[str], list[RowMeta]]:
+    """
+    Expand the chat entries and the live streaming buffers for display.
+    With max_rows only the newest entries are expanded, as many as it takes
+    to fill that many rows: a frame shows the bottom of the chat, so the
+    entries above it need not be rendered.
+    """
+    wrap_w = max(1, cols - CHAT_LEFT_PAD)
+    tail_lines: list[str] = []
+    tail_meta: list[RowMeta] = []
+    _render_streaming_tail(tui, cols, wrap_w, tail_lines, tail_meta)
+
+    # Newest first, put back in reading order at the end
+    chunks = [(tail_lines, tail_meta)]
+    collected = len(tail_lines)
+    # Going up, the first assistant entry of a turn is its last one. It
+    # carries the marker, unless the reply being streamed comes after it.
+    seen_assistant = bool(tui._streaming_text)
+    for entry in reversed(tui._chat_entries):
+        if max_rows is not None and collected >= max_rows:
+            break
+        e_lines, e_meta = _render_chat_entry(tui, entry, cols, wrap_w)
+        if entry.kind == "user":
+            seen_assistant = False
+        elif entry.kind == "assistant":
+            if not seen_assistant:
+                _stamp_assistant_marker(tui, e_lines)
+            seen_assistant = True
+        chunks.append((e_lines, e_meta))
+        collected += len(e_lines)
+
     expanded: list[str] = []
     meta: list[RowMeta] = []
-    wrap_w = max(1, cols - CHAT_LEFT_PAD)
-    marked_indices = _turn_final_assistant_indices(
-        tui._chat_entries,
-        has_streaming_text=bool(tui._streaming_text),
-    )
-
-    for idx, entry in enumerate(tui._chat_entries):
-        e_lines, e_meta = _render_chat_entry(tui, entry, cols, wrap_w)
-        if idx in marked_indices:
-            _stamp_assistant_marker(tui, e_lines)
-        expanded.extend(e_lines)
-        meta.extend(e_meta)
-
-    _render_streaming_tail(tui, cols, wrap_w, expanded, meta)
+    for c_lines, c_meta in reversed(chunks):
+        expanded.extend(c_lines)
+        meta.extend(c_meta)
     return expanded, meta
+
+
+def _recent_sessions(tui: InlineTUI) -> list[SessionSummary]:
+    """
+    The saved sessions offered as completions. Listing them reads every
+    session file, so the list is kept for a second instead of being read
+    again by each frame drawn while the prompt holds /resume.
+    """
+    now = time.monotonic()
+    if tui._sessions_dir is not None and now - tui._sessions_listed_at >= 1.0:
+        tui._listed_sessions = list_sessions(
+            tui._sessions_dir,
+            workspace=tui.config.workspace,
+            all_workspaces=False,
+        ) or list_sessions(tui._sessions_dir, all_workspaces=True)
+        tui._sessions_listed_at = now
+    return tui._listed_sessions
 
 
 def active_completions(tui: InlineTUI) -> list[CompletionItem]:
@@ -406,11 +431,7 @@ def active_completions(tui: InlineTUI) -> list[CompletionItem]:
     if tui._sessions_dir is not None and tui._prompt.text.lower().startswith(
         ("/resume ", "/sessions ")
     ):
-        sessions = list_sessions(
-            tui._sessions_dir,
-            workspace=tui.config.workspace,
-            all_workspaces=False,
-        ) or list_sessions(tui._sessions_dir, all_workspaces=True)
+        sessions = _recent_sessions(tui)
     return get_completions(
         tui._prompt.text,
         models=tui.models,
@@ -513,8 +534,25 @@ def render_frame(
     """Render and flush a full terminal frame safely under the render lock."""
     with tui._render_lock:
         cols, rows = tui._get_size()
-        wrapped_chat, chat_meta = expand_chat_lines(tui, cols)
-        frame, offset, _max_scroll, plain_rows, frame_meta = render_full_screen(
+        chat_height = max(0, max(1, rows) - len(bottom_lines))
+        if chat_height:
+            wrapped_chat, chat_meta = expand_chat_lines(
+                tui, cols, max_rows=tui._scroll_offset + chat_height
+            )
+        else:
+            wrapped_chat, chat_meta = [], []
+        tui._chat_height = chat_height
+        selection = tui._selection
+        if selection is not None and tui._select_anchor is not None and chat_height:
+            # The start stays on its text: its row follows the scrolling,
+            # and what shows is the part of the selection still on screen
+            max_scroll = max(0, len(wrapped_chat) - chat_height)
+            above_bottom = tui._select_anchor - min(tui._scroll_offset, max_scroll)
+            tui._selection = replace(
+                selection, start_row=chat_height - 1 - above_bottom
+            )
+            selection = clip_selection_start(tui._selection, chat_height - 1, cols)
+        frame, offset, plain_rows, frame_meta = render_full_screen(
             wrapped_chat,
             bottom_lines,
             bottom_cursor_row=c_row,
@@ -522,7 +560,7 @@ def render_frame(
             cols=cols,
             rows=rows,
             scroll_offset=tui._scroll_offset,
-            selection=tui._selection,
+            selection=selection,
             chat_meta=chat_meta,
         )
         tui._scroll_offset = offset

@@ -12,10 +12,16 @@ from potagent.ui.ansi import (
     YELLOW,
     display_width,
     strip_ansi,
-    truncate_ansi,
+    truncate_display,
     wrap_ansi_lines,
 )
-from potagent.ui.input import TerminalError, _raw_input_mode, parse_sgr_mouse, read_key
+from potagent.ui.input import (
+    TerminalError,
+    TTYKeyReader,
+    _raw_input_mode,
+    parse_sgr_mouse,
+    read_key,
+)
 from potagent.ui.screen import render_full_screen
 from potagent.ui.selection import (
     RowMeta,
@@ -67,7 +73,7 @@ def test_mouse_parsing_selection_highlighting_and_extraction() -> None:
         == "alpha\nbeta"
     )
 
-    frame, _, _, _, _ = render_full_screen(
+    frame, _, _, _ = render_full_screen(
         ["  alpha"],
         ["prompt"],
         bottom_cursor_row=0,
@@ -95,7 +101,7 @@ def test_word_and_line_selection_helpers_and_ansi_truncate() -> None:
     assert find_line_selection("     ", row=0, cols=40, min_col=2) is None
 
     styled = f"{CYAN}model-a{YELLOW} 100/200 ctx"
-    cut = truncate_ansi(styled, 12)
+    cut = truncate_display(styled, 12)
     assert display_width(cut) <= 12
     assert cut.endswith("\033[0m")
 
@@ -109,6 +115,15 @@ def test_read_key_ctrl_escape_paste_and_utf8() -> None:
         assert resize_flag == [False]
         assert read_key(r_fd, wake_flag=wake_flag) == ("tick", "")
         assert wake_flag == [False]
+
+        # A wake that is asked again and again does not hold the input back.
+        reader = TTYKeyReader(r_fd, wake_flag=wake_flag)
+        os.write(w_fd, b"\x1b[<32;3;1M\x1b[<0;3;1m")
+        seen: list[tuple[str, str]] = []
+        for _ in range(3):
+            wake_flag[0] = True
+            seen.append(reader.read_next())
+        assert seen == [("mouse", "<32;3;1M"), ("mouse", "<0;3;1m"), ("tick", "")]
 
         payload = (
             b"\r"
@@ -216,6 +231,50 @@ def test_raw_input_mode_raises_terminal_error_on_non_tty() -> None:
         out = io.StringIO()
         with pytest.raises(TerminalError, match="TTY"), _raw_input_mode(r_fd, out):
             pass
+    finally:
+        os.close(w_fd)
+        os.close(r_fd)
+
+
+def test_tty_key_reader_coalesces_drag_bursts_and_polls() -> None:
+    r_fd, w_fd = os.pipe()
+    resize_flag = [False]
+    wake_flag = [False]
+    reader = TTYKeyReader(r_fd, resize_flag=resize_flag, wake_flag=wake_flag)
+    try:
+        assert reader.poll_next() is None
+
+        # Pending resize / wake flags are observed as requested.
+        resize_flag[0] = True
+        assert reader.poll_next(check_wake=False) == ("resize", "")
+        assert resize_flag == [False]
+
+        wake_flag[0] = True
+        assert reader.poll_next(check_wake=False) is None
+        assert wake_flag == [True]
+        assert reader.poll_next(check_wake=True) == ("tick", "")
+        assert wake_flag == [False]
+
+        # A burst of drag events coalesces to the latest coordinate while preserving
+        # the trailing release event in lookahead.
+        os.write(
+            w_fd,
+            b"\x1b[<32;1;1M\x1b[<32;4;2M\x1b[<32;12;6M\x1b[<0;12;6m",
+        )
+        assert reader.read_next() == ("mouse", "<32;12;6M")
+        assert reader.has_pending() is True
+        assert reader.read_next() == ("mouse", "<0;12;6m")
+        assert reader.has_pending() is False
+
+        # Alt-held drag transitions do not merge across modifier boundaries.
+        os.write(
+            w_fd,
+            b"\x1b[<32;1;1M\x1b[<40;2;1M\x1b[<40;8;3M\x1b[<0;8;3m",
+        )
+        assert reader.poll_next() == ("mouse", "<32;1;1M")
+        assert reader.poll_next() == ("mouse", "<40;8;3M")
+        assert reader.poll_next() == ("mouse", "<0;8;3m")
+        assert reader.poll_next() is None
     finally:
         os.close(w_fd)
         os.close(r_fd)

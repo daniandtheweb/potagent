@@ -15,11 +15,10 @@ from potagent.ui.ansi import (
     RED,
     RESET,
     YELLOW,
-    char_width,
     display_width,
     format_compact_tokens,
+    iter_cells,
     pad_display,
-    truncate_ansi,
     truncate_display,
 )
 
@@ -36,13 +35,13 @@ class CompletionItem:
 PROMPT_TAB_WIDTH = 4
 
 
-def _cell_width(ch: str) -> int:
-    """Width of one prompt character; a tab is a fixed block of cells.
+def _cell_widths(text: str) -> list[int]:
+    """Width of each prompt character; a tab is a fixed block of cells.
 
     A fixed width (not tab stops) keeps wrapping, the cursor column and the
     rendered row in agreement without tracking the column of every tab.
     """
-    return PROMPT_TAB_WIDTH if ch == "\t" else char_width(ch)
+    return [PROMPT_TAB_WIDTH if ch == "\t" else width for ch, width in iter_cells(text)]
 
 
 def sanitize_prompt_text(value: str) -> str:
@@ -172,9 +171,7 @@ class PromptBuffer:
                     r_start <= c_log_col < r_end or (is_last_sub and c_log_col == r_end)
                 ):
                     cursor_row = len(rows)
-                    cursor_col = sum(
-                        _cell_width(ch) for ch in row_text[: c_log_col - r_start]
-                    )
+                    cursor_col = sum(_cell_widths(row_text[: c_log_col - r_start]))
                 rows.append(row_text)
 
         return rows or [""], cursor_row, cursor_col
@@ -189,8 +186,7 @@ def _hard_break_token(
     cur_chars: list[str] = []
     cur_w = 0
     row_start = token_start
-    for offset, ch in enumerate(token):
-        cw = _cell_width(ch)
+    for offset, (ch, cw) in enumerate(zip(token, _cell_widths(token), strict=True)):
         if cur_chars and cur_w + cw > limit:
             out.append(("".join(cur_chars), row_start, token_start + offset))
             cur_chars = []
@@ -213,7 +209,7 @@ def _wrap_prompt_logical_line(line: str, limit: int) -> list[tuple[str, int, int
     for match in re.finditer(r"\S+|\s+", line):
         tok = match.group(0)
         tok_start = match.start()
-        tok_w = sum(_cell_width(ch) for ch in tok)
+        tok_w = sum(_cell_widths(tok))
 
         if cur_parts and cur_w + tok_w <= limit:
             cur_parts.append(tok)
@@ -224,8 +220,7 @@ def _wrap_prompt_logical_line(line: str, limit: int) -> list[tuple[str, int, int
             # Whitespace at a wrap point hangs off the end of the row: the
             # part that fits is shown, the rest is absorbed, so the next word
             # starts flush left instead of inheriting a leading space.
-            for ch in tok:
-                cw = _cell_width(ch)
+            for ch, cw in zip(tok, _cell_widths(tok), strict=True):
                 if cur_w + cw > limit:
                     break
                 cur_parts.append(ch)
@@ -484,7 +479,7 @@ def render_prompt_block(
     title = " Prompt "
     max_notice_w = max(0, box_w - 4 - len(title) - 3)
     if active_footer.notice and max_notice_w >= 4:
-        notice_vis = f" {truncate_ansi(active_footer.notice, max_notice_w)} "
+        notice_vis = f" {truncate_display(active_footer.notice, max_notice_w)} "
         fill = max(0, box_w - 4 - len(title) - display_width(notice_vis))
         top = (
             f"{border_c}╭─{rst}{title_c}{title}{rst}"
@@ -544,8 +539,8 @@ def render_prompt_block(
     usable = max(16, box_w - 2)
     sep_w = 3
     max_right = max(12, min(usable - 10, (usable - sep_w) * 48 // 100))
-    r1 = truncate_ansi(ctx_str, max_right)
-    r2 = truncate_ansi(perf_str, max_right) if perf_str else ""
+    r1 = truncate_display(ctx_str, max_right)
+    r2 = truncate_display(perf_str, max_right) if perf_str else ""
     right_w = max(display_width(r1), display_width(r2))
     left_w = max(4, usable - sep_w - right_w)
     sep_s = f"{border_c}│{rst}" if use_color else "│"
@@ -561,10 +556,10 @@ def render_prompt_block(
     lines.append(f" {pad_display(l1, left_w)} {sep_s} {r1}")
 
     if r2:
-        l2 = truncate_ansi(active_footer.model_section, left_w)
+        l2 = truncate_display(active_footer.model_section, left_w)
         lines.append(f" {pad_display(l2, left_w)} {sep_s} {r2}")
     else:
-        l2 = truncate_ansi(active_footer.model_section, usable)
+        l2 = truncate_display(active_footer.model_section, usable)
         lines.append(f" {l2}")
 
     cursor_row_in_block = len(completion_lines) + 1 + vis_c_row

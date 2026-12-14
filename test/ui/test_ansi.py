@@ -17,7 +17,6 @@ from potagent.ui.ansi import (
     expand_tabs_ansi,
     pad_display,
     strip_ansi,
-    truncate_ansi,
     truncate_display,
     wrap_ansi_lines,
 )
@@ -38,7 +37,7 @@ def test_expand_tabs_ansi_and_measurement() -> None:
     assert padded == "    hi    "
 
     assert truncate_display("\thello world", 8) == "    hel…"
-    trunc_ansi = truncate_ansi(f"{CYAN}\thello world{RESET}", 8)
+    trunc_ansi = truncate_display(f"{CYAN}\thello world{RESET}", 8)
     assert strip_ansi(trunc_ansi) == "    hel…"
     assert display_width(trunc_ansi) <= 8
 
@@ -59,7 +58,8 @@ def test_char_width_zero_for_non_spacing_marks_and_emoji_modifiers() -> None:
     assert display_width("नमस्ते") == 4
     # Emoji + skin-tone modifier, and emoji + variation selector.
     assert display_width(chr(0x1F44D) + chr(0x1F3FD)) == 2
-    assert display_width(chr(0x2764) + chr(0xFE0F)) == 1
+    # The selector makes the narrow heart as wide as an emoji.
+    assert display_width(chr(0x2764) + chr(0xFE0F)) == 2
     assert char_width(chr(0x20DD)) == 0  # enclosing circle
 
     # Ordinary text is unaffected.
@@ -116,3 +116,32 @@ def test_copy_to_clipboard_uses_pbcopy_on_darwin(
 
     assert buf.getvalue() == "\033]52;c;aGVsbG8=\007"
     assert calls == [(["pbcopy"], b"hello")]
+
+
+def test_emoji_made_wide_by_a_variation_selector_takes_two_cells() -> None:
+    from potagent.ui.screen import render_full_screen
+    from potagent.ui.selection import RowMeta, Selection
+
+    # U+1F5C2 is narrow on its own; U+FE0F makes terminals draw it wide.
+    heading = "\U0001f5c2\ufe0f Your Workspace"
+    assert display_width("\U0001f5c2") == 1
+    assert display_width(heading) == 2 + len(" Your Workspace")
+    # A character that is wide already stays two cells.
+    assert display_width("\u2b50\ufe0f") == 2
+    assert all(display_width(ln) <= 6 for ln in wrap_ansi_lines([heading], 6))
+
+    # Selected to the end of the row, it fills the row and no more: a cell
+    # too many would wrap and push every row below it down by one.
+    frame, _, _, _ = render_full_screen(
+        [heading, "next"],
+        ["prompt"],
+        bottom_cursor_row=0,
+        bottom_cursor_col=1,
+        cols=30,
+        rows=3,
+        selection=Selection(0, 0, 1, 2),
+        chat_meta=[RowMeta(), RowMeta()],
+    )
+    first_row = frame.split("\033[H", 1)[1].split("\n", 1)[0]
+    assert display_width(first_row) == 30
+    assert strip_ansi(first_row).count(" ") == 2 + (30 - display_width(heading))

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
-from potagent.ui.ansi import _TOKEN_RE, REV_OFF, REV_ON, char_width
+from potagent.ui.ansi import _TOKEN_RE, REV_OFF, REV_ON, iter_cells
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,6 +60,22 @@ class RowMeta:
     tool_toggle_span: tuple[int, int] | None = None
 
 
+def clip_selection_start(sel: Selection, last_row: int, cols: int) -> Selection:
+    """
+    The part of a selection that is on screen, when its start was scrolled
+    past the first or the last row: it then runs to the edge of that row.
+    """
+    if sel.start_row > last_row:
+        row, col = last_row, cols - 1
+    elif sel.start_row < 0:
+        row, col = 0, 0
+    else:
+        return sel
+    if sel.rectangular:
+        col = sel.start_col
+    return replace(sel, start_row=row, start_col=col)
+
+
 def slice_display_cols(plain_line: str, lo_col: int, hi_col: int) -> str:
     """Extract characters from plain_line overlapping display columns [lo, hi].
 
@@ -70,8 +86,7 @@ def slice_display_cols(plain_line: str, lo_col: int, hi_col: int) -> str:
     cur = 0
     # Marks before any base character sit at column 0.
     keep_marks = lo_col <= 0 <= hi_col
-    for ch in plain_line:
-        w = char_width(ch)
+    for ch, w in iter_cells(plain_line):
         if w == 0:
             if keep_marks:
                 out.append(ch)
@@ -123,8 +138,7 @@ def find_word_span(
     """Return inclusive (lo_col, hi_col) of the word at display column col."""
     cells: list[tuple[int, int, str]] = []
     cur_col = 0
-    for ch in plain_line:
-        w = char_width(ch)
+    for ch, w in iter_cells(plain_line):
         if w <= 0:
             continue
         cells.append((cur_col, cur_col + w - 1, ch))
@@ -201,8 +215,7 @@ def apply_selection_to_line(
                 out.append(REV_ON)
             continue
 
-        for ch in token:
-            w = char_width(ch)
+        for ch, w in iter_cells(token):
             if not in_sel and w > 0 and cur_col + w > lo and cur_col <= hi:
                 out.append(REV_ON)
                 in_sel = True

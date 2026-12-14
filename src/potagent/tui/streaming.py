@@ -26,6 +26,7 @@ from potagent.providers.events import (
     ReasoningDelta,
     TextDelta,
     ToolCallDelta,
+    UsageProgress,
     UsageStats,
 )
 from potagent.providers.llamacpp.thinking import (
@@ -35,6 +36,7 @@ from potagent.providers.llamacpp.thinking import (
 from potagent.providers.types import LlamaError, StreamCancel
 from potagent.tools.formatting import format_tool_args_preview
 from potagent.tree import ChatEntry, summarize_text
+from potagent.tui.mouse import autoscroll_selection
 from potagent.ui.ansi import (
     DIM,
     GRAY,
@@ -43,7 +45,7 @@ from potagent.ui.ansi import (
     format_compact_tokens,
     format_elapsed,
 )
-from potagent.ui.input import read_key
+from potagent.ui.input import TTYKeyReader
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
@@ -53,25 +55,33 @@ def wait_for_worker(
     tui: InlineTUI, thread: threading.Thread, cancel: StreamCancel
 ) -> None:
     """Poll stdin while a worker thread runs, handling Esc/Ctrl+C and mouse."""
-    fd = sys.stdin.fileno()
+    reader = tui._tty_reader or TTYKeyReader(sys.stdin.fileno(), tui._resize_flag, None)
     last_spin = time.monotonic()
     while thread.is_alive():
-        thread.join(timeout=0.05)
+        if not reader.has_pending():
+            select.select([reader.fd], [], [], 0.02)
         if not thread.is_alive():
             break
         now_spin = time.monotonic()
         drawn = False
-        ready, _, _ = select.select([fd], [], [], 0.0)
-        if ready:
-            kind, val = read_key(fd)
+        while (ev := reader.poll_next(check_wake=False)) is not None:
+            kind, val = ev
             if kind in ("esc", "ctrl+c"):
                 cancel.cancel()
-                break
-            if kind == "mouse" and tui._handle_mouse(val):
+                return
+            if kind == "resize":
+                tui._selection = None
+            if kind == "resize" or (kind == "mouse" and tui._handle_mouse(val)):
                 tui._draw_prompt()
                 drawn = True
-                last_spin = now_spin
-        if not drawn and now_spin - last_spin >= 0.15:
+                last_spin = time.monotonic()
+            if not thread.is_alive():
+                break
+        if thread.is_alive() and autoscroll_selection(tui):
+            tui._draw_prompt()
+            drawn = True
+            last_spin = time.monotonic()
+        if not drawn and thread.is_alive() and now_spin - last_spin >= 0.15:
             last_spin = now_spin
             with tui._render_lock:
                 tui._activity_tick += 1
@@ -286,11 +296,7 @@ class _StreamTurnRunner:
         tui.messages.append({"role": "user", "content": self.user_text})
         self._turn_start = tui._clock_fn()
         tui._status_note = "Generating... (Esc to stop)"
-        tui._streaming_reasoning = ""
-        tui._streaming_text = ""
-        tui._streaming_tool_calls.clear()
-        tui._toggled_stream_tools.clear()
-        tui._streaming_thinking_collapsed = tui.config.collapse_thinking
+        tui._clear_stream_buffers()
         tui._active_activity = "Waiting for model..."
         tui._activity_started_at = self._turn_start
         tui._activity_tick = 0
@@ -309,11 +315,7 @@ class _StreamTurnRunner:
             self._assistant_parts.clear()
             self._streaming_calls.clear()
             self._stream_tool_collapsed_queue.clear()
-            tui._streaming_tool_calls.clear()
-            tui._toggled_stream_tools.clear()
-            tui._streaming_reasoning = ""
-            tui._streaming_text = ""
-            tui._streaming_thinking_collapsed = tui.config.collapse_thinking
+            tui._clear_stream_buffers()
             self._gen_start = None
             self._gen_chunks = 0
             self._last_tg_update = 0.0
@@ -382,9 +384,6 @@ class _StreamTurnRunner:
         with tui._render_lock:
             collapsed = tui._streaming_thinking_collapsed
             r_txt = "".join(self._reasoning_parts)
-            tui._streaming_reasoning = ""
-            tui._streaming_text = ""
-            tui._streaming_thinking_collapsed = tui.config.collapse_thinking
             self._reasoning_parts.clear()
             self._assistant_parts.clear()
             self._streaming_calls.clear()
@@ -393,8 +392,7 @@ class _StreamTurnRunner:
                 ^ (f"stream:t{i}" in tui._toggled_stream_tools)
                 for i in range(len(event.tool_calls))
             ]
-            tui._streaming_tool_calls.clear()
-            tui._toggled_stream_tools.clear()
+            tui._clear_stream_buffers()
             if r_txt:
                 tui._append_thinking(r_txt, collapsed=collapsed)
                 if event.text or event.tool_calls:
@@ -509,6 +507,11 @@ class _StreamTurnRunner:
             case ToolCallDelta():
                 self._on_tool_call_delta(event)
                 return True
+            case UsageProgress():
+                # Shown by the next frame; not a chunk of generated text
+                with self.tui._render_lock:
+                    self.tui.last_total_tokens = event.total_tokens
+                return False
             case StepStreamFinished():
                 self._on_step_finished(event)
                 return False
@@ -592,11 +595,7 @@ class _StreamTurnRunner:
             tui._active_tool_started_at = 0.0
             tui._status_note = None
             collapsed_thinking = tui._streaming_thinking_collapsed
-            tui._streaming_reasoning = ""
-            tui._streaming_text = ""
-            tui._streaming_tool_calls.clear()
-            tui._toggled_stream_tools.clear()
-            tui._streaming_thinking_collapsed = tui.config.collapse_thinking
+            tui._clear_stream_buffers()
             return collapsed_thinking
 
     def _record_turn_in_tree(self, suffix: str = "") -> None:

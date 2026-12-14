@@ -17,7 +17,7 @@ def render_full_screen(
     scroll_offset: int = 0,
     selection: Selection | None = None,
     chat_meta: list[RowMeta] | None = None,
-) -> tuple[str, int, int, list[str], list[RowMeta]]:
+) -> tuple[str, int, list[str], list[RowMeta]]:
     """Compose a full-screen frame with bottom_lines anchored at the bottom."""
     safe_rows = max(1, rows)
     safe_cols = max(1, cols)
@@ -78,4 +78,4 @@ def render_full_screen(
     abs_col = max(1, min(safe_cols, bottom_cursor_col))
     body = "\n".join(rendered_rows)
     frame = f"\033[?2026h\033[H{body}\033[{abs_row};{abs_col}H\033[?2026l"
-    return frame, offset, max_scroll, plain_rows, frame_meta
+    return frame, offset, plain_rows, frame_meta

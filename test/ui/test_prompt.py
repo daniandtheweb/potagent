@@ -221,3 +221,22 @@ def test_prompt_wrap_space_at_boundary_has_no_leading_space() -> None:
     fit = PromptBuffer()
     fit.insert("abcd  ef")
     assert fit.wrap_lines(5)[0] == ["abcd ", "ef"]
+
+
+def test_prompt_counts_selector_widened_emoji_as_two_cells() -> None:
+    # U+1F5C2 is narrow on its own; U+FE0F makes terminals draw it wide.
+    buf = PromptBuffer()
+    buf.insert("\U0001f5c2\ufe0fab")
+    rows, c_row, c_col = buf.wrap_lines(20)
+    assert rows == ["\U0001f5c2\ufe0fab"]
+    assert (c_row, c_col) == (0, 4)
+
+    # The box keeps its width and the cursor sits after the text.
+    lines, _row, col = render_prompt_block(buf, width=30, use_color=False)
+    assert all(display_width(ln) == 30 for ln in lines[:3])
+    assert col == 3 + 4
+
+    # Wrapping counts it as two cells too: no row gets wider than the limit.
+    buf.insert(" " + "\U0001f5c2\ufe0f" * 6)
+    rows, _r, _c = buf.wrap_lines(8)
+    assert all(display_width(row) <= 8 for row in rows)

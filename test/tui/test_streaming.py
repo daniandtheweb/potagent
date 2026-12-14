@@ -794,7 +794,7 @@ def test_tui_formats_streaming_tool_args_and_shell_output_live(
 
 
 def test_turn_stats_right_aligned_and_toggleable() -> None:
-    with _mock_server("single") as (url, _state):
+    with _mock_server("single") as (url, state):
         client = LlamaClient(url)
         server = client.detect_server()
         models = client.list_models()
@@ -849,6 +849,29 @@ def test_turn_stats_right_aligned_and_toggleable() -> None:
         assert [e for e in tui_hidden._chat_entries if e.kind == "stats"] == []
         assert tui_hidden.last_total_tokens == 30
         assert tui_hidden.last_tok_per_sec == 55.25
+
+        # The context meter follows the stream: each frame drawn while the
+        # reply is generated shows the tokens counted up to then.
+        state.sse_chunks = [
+            {"choices": [{"delta": {}}], "prompt_progress": {"total": 40}},
+            {
+                "choices": [{"delta": {"content": "Hello "}}],
+                "timings": {"cache_n": 12, "prompt_n": 28, "predicted_n": 1},
+            },
+            {
+                "choices": [{"delta": {"content": "world!"}, "finish_reason": "stop"}],
+                "timings": {"cache_n": 12, "prompt_n": 28, "predicted_n": 2},
+            },
+        ]
+        seen_tokens: list[int] = []
+        draw = tui_hidden._draw_prompt
+        tui_hidden._draw_prompt = lambda: (  # type: ignore[method-assign]
+            seen_tokens.append(tui_hidden.last_total_tokens),
+            draw(),
+        )[1]
+        tui_hidden._run_stream_turn("again", poll_stdin=False)
+        assert 41 in seen_tokens
+        assert tui_hidden.last_total_tokens == 42
 
 
 def test_run_server_call_runs_off_thread_and_esc_abandons_it(

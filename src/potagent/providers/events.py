@@ -42,6 +42,13 @@ class UsageStats:
 
 
 @dataclass(frozen=True, slots=True)
+class UsageProgress:
+    """The tokens in the context so far, while a completion is streamed."""
+
+    total_tokens: int
+
+
+@dataclass(frozen=True, slots=True)
 class StreamDone:
     """End-of-stream marker with optional finish reason and usage stats."""
 
@@ -49,4 +56,4 @@ class StreamDone:
     usage: UsageStats | None = None
 
 
-StreamEvent = ReasoningDelta | TextDelta | ToolCallDelta | StreamDone
+StreamEvent = ReasoningDelta | TextDelta | ToolCallDelta | UsageProgress | StreamDone

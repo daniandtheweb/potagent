@@ -247,11 +247,13 @@ def read_key(
         if resize_flag is not None and resize_flag[0]:
             resize_flag[0] = False
             return ("resize", "")
+        # Input goes first: a wake asked again on every tick (the scrolling
+        # of a dragged selection) would otherwise keep it from being read
+        if ready:
+            break
         if wake_flag is not None and wake_flag[0]:
             wake_flag[0] = False
             return ("tick", "")
-        if ready:
-            break
 
     first = os.read(fd, 1)
     if not first:
@@ -263,3 +265,74 @@ def read_key(
     if b0 == 0x1B:
         return _read_escape_sequence(fd)
     return _read_utf8_char(fd, first)
+
+
+def _mouse_drag_alt(event: tuple[str, str]) -> bool | None:
+    parsed = parse_sgr_mouse(event[1]) if event[0] == "mouse" else None
+    return parsed[3] if parsed is not None and parsed[0] == "drag" else None
+
+
+class TTYKeyReader:
+    """Buffered raw TTY reader that coalesces queued mouse drag events."""
+
+    def __init__(
+        self,
+        fd: int,
+        resize_flag: list[bool] | None = None,
+        wake_flag: list[bool] | None = None,
+    ) -> None:
+        self.fd = fd
+        self._resize_flag = resize_flag
+        self._wake_flag = wake_flag
+        self._pending: tuple[str, str] | None = None
+
+    def has_pending(self) -> bool:
+        """Return whether a buffered lookahead event is waiting."""
+        return self._pending is not None
+
+    def _poll_raw(self, *, check_wake: bool) -> tuple[str, str] | None:
+        if self._resize_flag is not None and self._resize_flag[0]:
+            self._resize_flag[0] = False
+            return ("resize", "")
+        ready, _, _ = select.select([self.fd], [], [], 0.0)
+        if ready:
+            return read_key(self.fd, self._resize_flag, None)
+        if check_wake and self._wake_flag is not None and self._wake_flag[0]:
+            self._wake_flag[0] = False
+            return ("tick", "")
+        return None
+
+    def _coalesce_drag(
+        self, event: tuple[str, str], *, check_wake: bool
+    ) -> tuple[str, str]:
+        drag_alt = _mouse_drag_alt(event)
+        if drag_alt is None:
+            return event
+        latest = event
+        while (nxt := self._poll_raw(check_wake=check_wake)) is not None:
+            if _mouse_drag_alt(nxt) == drag_alt:
+                latest = nxt
+                continue
+            self._pending = nxt
+            break
+        return latest
+
+    def read_next(self) -> tuple[str, str]:
+        """Block until the next event, coalescing any queued mouse drag burst."""
+        ev = (
+            self._pending
+            if self._pending is not None
+            else read_key(self.fd, self._resize_flag, self._wake_flag)
+        )
+        self._pending = None
+        return self._coalesce_drag(ev, check_wake=True)
+
+    def poll_next(self, *, check_wake: bool = True) -> tuple[str, str] | None:
+        """Return the next ready event without blocking, or None if idle."""
+        ev = self._pending
+        self._pending = None
+        if ev is None:
+            ev = self._poll_raw(check_wake=check_wake)
+        if ev is None:
+            return None
+        return self._coalesce_drag(ev, check_wake=check_wake)

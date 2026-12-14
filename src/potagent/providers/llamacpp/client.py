@@ -18,6 +18,7 @@ from potagent.providers.events import (
     StreamEvent,
     TextDelta,
     ToolCallDelta,
+    UsageProgress,
     UsageStats,
 )
 from potagent.providers.llamacpp.thinking import (
@@ -180,6 +181,10 @@ def _build_chat_payload(
         "messages": messages,
         "stream": True,
         "stream_options": {"include_usage": True},
+        # Token counts while the prompt is read and with every chunk, for
+        # the live context meter (see _live_total_tokens)
+        "return_progress": True,
+        "timings_per_token": True,
         "cache_prompt": cache_prompt,
     }
     if model:
@@ -193,6 +198,28 @@ def _build_chat_payload(
     if extra_body:
         payload.update(extra_body)
     return payload
+
+
+def _live_total_tokens(chunk: Mapping[str, Any]) -> int | None:
+    """
+    The tokens in the context so far, if the chunk tells: the size of the
+    prompt while llama-server still reads it, then the prompt plus what was
+    generated. The last chunk is left to the usage it carries.
+    """
+    if "usage" in chunk:
+        return None
+    progress = chunk.get("prompt_progress")
+    if isinstance(progress, Mapping):
+        return _parse_int(progress.get("total"))
+    timings = chunk.get("timings")
+    if not isinstance(timings, Mapping):
+        return None
+    counts = [
+        _parse_int(timings.get(key)) for key in ("cache_n", "prompt_n", "predicted_n")
+    ]
+    if all(count is None for count in counts):
+        return None
+    return sum(count or 0 for count in counts)
 
 
 def _raise_if_stream_error(chunk: Mapping[str, Any], raw_data: str) -> None:
@@ -554,6 +581,7 @@ class LlamaClient:
         finish_reason: str | None = None
         last_usage_raw: Mapping[str, Any] | None = None
         last_timings_raw: Mapping[str, Any] | None = None
+        live_tokens: int | None = None
 
         while True:
             if cancel is not None and cancel.is_cancelled:
@@ -576,6 +604,10 @@ class LlamaClient:
                 last_usage_raw = chunk["usage"]
             if isinstance(chunk.get("timings"), Mapping):
                 last_timings_raw = chunk["timings"]
+            tokens = _live_total_tokens(chunk)
+            if tokens is not None and tokens != live_tokens:
+                live_tokens = tokens
+                yield UsageProgress(total_tokens=tokens)
 
             if (choice := _extract_first_choice(chunk)) is None:
                 continue

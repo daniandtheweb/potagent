@@ -418,3 +418,112 @@ def test_enter_keeps_explicit_numeric_or_exact_argument() -> None:
         # A partial argument still takes the highlighted completion.
         assert _submit("/model alp", by_substr) == "/model alpha-2b"
         assert _submit("/mod", [_item("/model")]) == "/model"
+
+
+def test_lazy_bottom_up_viewport_renders_only_visible_tail(
+    monkeypatch: object,
+) -> None:
+    import potagent.tui.view as tui_view
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 20),
+            clipboard_fn=lambda _t: None,
+        )
+        for idx in range(40):
+            tui._append_user(f"user prompt {idx}")
+            tui._append_thinking(f"thought {idx}", collapsed=False)
+            t_entry = tui._append_tool(
+                name="read_file",
+                args_raw=f'{{"path": "f{idx}.py"}}',
+                status="ok",
+                collapsed=True,
+            )
+            t_entry.tool_output = f"output {idx}"
+            tui._append_assistant(f"reply {idx}\n```py\nx = {idx}\n```")
+
+        rendered_entries: list[object] = []
+        orig_render_entry = tui_view._render_chat_entry
+
+        def spy_render_entry(
+            t: InlineTUI, entry: object, cols: int, wrap_w: int
+        ) -> tuple[list[str], list[object]]:
+            rendered_entries.append(entry)
+            return orig_render_entry(t, entry, cols, wrap_w)  # type: ignore[arg-type, return-value]
+
+        monkeypatch.setattr(tui_view, "_render_chat_entry", spy_render_entry)  # type: ignore[attr-defined]
+
+        # At scroll_offset == 0, only the bottom slice is rendered.
+        tui._draw_prompt()
+        assert len(rendered_entries) < 15
+        assert tui._chat_entries[0] not in rendered_entries
+        assert any("reply 39" in ln for ln in tui._last_frame_plain)
+        assert not any("reply 0" in ln for ln in tui._last_frame_plain)
+
+        # Scrolling to the top renders entry 0 and clamps scroll_offset identically.
+        rendered_entries.clear()
+        tui._scroll_lines(10_000)
+        tui._draw_prompt()
+        assert tui._chat_entries[0] in rendered_entries
+        assert any("user prompt 0" in ln for ln in tui._last_frame_plain)
+        full_lines, _ = expand_chat_lines(tui, 80)
+        chat_h = next(
+            i for i, ln in enumerate(tui._last_frame_plain) if ln.startswith("╭")
+        )
+        assert tui._scroll_offset == len(full_lines) - chat_h
+
+        # While a reply is streamed, it carries the turn's ● marker.
+        tui._append_assistant("final note")
+        tui._scroll_offset = 0
+        tui._streaming_text = "live reply"
+        tui._draw_prompt()
+        assert any("  final note" in ln for ln in tui._last_frame_plain)
+        assert any("● live reply" in ln for ln in tui._last_frame_plain)
+
+        # Short-history padding clamps scroll_offset to 0.
+        tui._streaming_text = ""
+        tui._chat_entries.clear()
+        tui._append_user("only one")
+        tui._scroll_offset = 50
+        tui._draw_prompt()
+        assert tui._scroll_offset == 0
+        assert any("only one" in ln for ln in tui._last_frame_plain)
+
+
+def test_finished_tool_output_shows_its_end_until_scrolled_up() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 40),
+            clipboard_fn=lambda _t: None,
+        )
+        entry = tui._append_tool(
+            name="run_shell", args_raw="{}", status="ok", collapsed=False
+        )
+        entry.tool_output = "\n".join(f"out {i}" for i in range(60))
+
+        tui._draw_prompt()
+        assert any("out 59" in ln for ln in tui._last_frame_plain)
+        assert not any("out 0 " in ln for ln in tui._last_frame_plain)
+
+        # Scrolled up by the user, the box stays where it was left.
+        row = next(i for i, ln in enumerate(tui._last_frame_plain) if "out 59" in ln)
+        assert tui._handle_mouse(f"<64;5;{row + 1}M")
+        tui._draw_prompt()
+        assert not any("out 59" in ln for ln in tui._last_frame_plain)
+        assert any("out 56" in ln for ln in tui._last_frame_plain)

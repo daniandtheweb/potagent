@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "potagent"
-version = "0.1.1"
+version = "0.1.2"
 description = "Private Open Tiny Agent — a minimal, local-first LLM agent harness for llama.cpp"
 readme = "README.md"
 license = "AGPL-3.0-only"

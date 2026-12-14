@@ -272,3 +272,28 @@ def test_panel_rows_keep_box_width_for_awkward_content() -> None:
     assert len(lines) == 3
     assert all("\n" not in ln and display_width(ln) == 40 for ln in lines)
     assert "step one second line" in lines[1]
+
+
+def test_collapsed_tool_block_skips_building_body(monkeypatch: object) -> None:
+    import potagent.ui.panels as panels_mod
+
+    def _boom(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("_build_tool_body must not run when collapsed=True")
+
+    monkeypatch.setattr(panels_mod, "_build_tool_body", _boom)  # type: ignore[attr-defined]
+    lines, metas, offset, max_scroll, copy_txt = render_tool_block(
+        name="run_shell",
+        arguments_raw='{"command": "echo hi"}',
+        output="a\nb\nc",
+        status="ok",
+        elapsed=0.2,
+        width=60,
+        use_color=False,
+        block_id="t99",
+        collapsed=True,
+    )
+    assert len(lines) == 1
+    assert "3 lines" in lines[0]
+    assert offset == 0 and max_scroll == 0
+    assert copy_txt == ""
+    assert metas[0].tool_toggle_span is not None

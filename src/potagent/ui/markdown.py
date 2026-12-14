@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import functools
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from potagent.ui.ansi import (
@@ -32,11 +34,12 @@ _ORDERED_RE = re.compile(r"^(\s*)(\d+\.)\s+(.*)$")
 _CODE_OR_ESCAPE_RE = re.compile(
     r"(?<!`)(`+)(?!`)([^\n]+?)(?<!`)\1(?!`)|\\([\\`*_{}\[\]()#+\-.!~|])"
 )
-_LINK_PLACEHOLDER_RE = re.compile(r"\x00L(\d+)\x00")
-_CODE_PLACEHOLDER_RE = re.compile(r"\x00C(\d+)\x00")
-_ESCAPE_PLACEHOLDER_RE = re.compile(r"\x00E(\d+)\x00")
-_SGR_OR_LINK_RE = re.compile(r"(\x1b\[[0-9;]*m|\x00L\d+\x00)")
-_SGR_OR_PLACEHOLDER_RE = re.compile(r"(\x1b\[[0-9;]*m|\x00C\d+\x00)")
+# Code spans, escapes and links are swapped for \x00<kind><index>\x00
+# placeholders while the emphasis around them is styled
+_PLACEHOLDER_RES = {kind: re.compile(rf"\x00{kind}(\d+)\x00") for kind in "LCE"}
+_SGR_OR_PLACEHOLDER_RES = {
+    kind: re.compile(rf"(\x1b\[[0-9;]*m|\x00{kind}\d+\x00)") for kind in "LC"
+}
 _LINK_RE = re.compile(r"\[([^\]\n]+)\]\(([^)\n]+)\)")
 _BOLD_ITALIC_RE = re.compile(r"(?<!\*)\*\*\*(?!\s)([^*\n]+?)(?<!\s)\*\*\*(?!\*)")
 _BOLD_ITALIC_UNDER_RE = re.compile(r"(?<![\w\\])___(?!\s)([^_\n]+?)(?<!\s)___(?!\w)")
@@ -45,6 +48,20 @@ _BOLD_UNDER_RE = re.compile(r"(?<![\w\\])__(?!\s)([^_\n]+?)(?<!\s)__(?!\w)")
 _STRIKE_RE = re.compile(r"~~(?!\s)([^~\n]+?)(?<!\s)~~")
 _ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)")
 _ITALIC_UNDER_RE = re.compile(r"(?<![\w\\])_(?!\s)([^_\n]+?)(?<!\s)_(?!\w)")
+
+# The order the emphasis is styled in. Italic runs again at the end, for
+# the spans that only pair up once the bold around them is styled.
+_EMPHASIS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (_BOLD_ITALIC_RE, BOLD_ITALIC),
+    (_BOLD_ITALIC_UNDER_RE, BOLD_ITALIC),
+    (_ITALIC_STAR_RE, ITALIC),
+    (_ITALIC_UNDER_RE, ITALIC),
+    (_BOLD_RE, BOLD),
+    (_BOLD_UNDER_RE, BOLD),
+    (_STRIKE_RE, STRIKE),
+    (_ITALIC_STAR_RE, ITALIC),
+    (_ITALIC_UNDER_RE, ITALIC),
+)
 
 _TABLE_SEP_CELL_RE = re.compile(r"^:?-{1,}:?$")
 _TABLE_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
@@ -313,30 +330,14 @@ def _wrap_sgr(style: str, inner: str) -> str:
 
 
 def _style_emphasis(seg: str, *, use_color: bool) -> str:
-    if use_color:
-        out = _BOLD_ITALIC_RE.sub(lambda m: _wrap_sgr(BOLD_ITALIC, m.group(1)), seg)
-        out = _BOLD_ITALIC_UNDER_RE.sub(
-            lambda m: _wrap_sgr(BOLD_ITALIC, m.group(1)), out
-        )
-        out = _ITALIC_STAR_RE.sub(lambda m: _wrap_sgr(ITALIC, m.group(1)), out)
-        out = _ITALIC_UNDER_RE.sub(lambda m: _wrap_sgr(ITALIC, m.group(1)), out)
-        out = _BOLD_RE.sub(lambda m: _wrap_sgr(BOLD, m.group(1)), out)
-        out = _BOLD_UNDER_RE.sub(lambda m: _wrap_sgr(BOLD, m.group(1)), out)
-        out = _STRIKE_RE.sub(lambda m: _wrap_sgr(STRIKE, m.group(1)), out)
-        out = _ITALIC_STAR_RE.sub(lambda m: _wrap_sgr(ITALIC, m.group(1)), out)
-        out = _ITALIC_UNDER_RE.sub(lambda m: _wrap_sgr(ITALIC, m.group(1)), out)
-        return out
-
-    out = _BOLD_ITALIC_RE.sub(r"\1", seg)
-    out = _BOLD_ITALIC_UNDER_RE.sub(r"\1", out)
-    out = _ITALIC_STAR_RE.sub(r"\1", out)
-    out = _ITALIC_UNDER_RE.sub(r"\1", out)
-    out = _BOLD_RE.sub(r"\1", out)
-    out = _BOLD_UNDER_RE.sub(r"\1", out)
-    out = _STRIKE_RE.sub(r"\1", out)
-    out = _ITALIC_STAR_RE.sub(r"\1", out)
-    out = _ITALIC_UNDER_RE.sub(r"\1", out)
-    return out
+    if "*" not in seg and "_" not in seg and "~" not in seg:
+        return seg
+    for pattern, style in _EMPHASIS:
+        if use_color:
+            seg = pattern.sub(lambda m, style=style: _wrap_sgr(style, m.group(1)), seg)
+        else:
+            seg = pattern.sub(r"\1", seg)
+    return seg
 
 
 def _extract_code_and_escapes(text: str) -> tuple[str, list[str], list[str]]:
@@ -391,102 +392,63 @@ def _next_nonempty_token(tokens: list[str], start: int) -> str:
     return ""
 
 
-def _restore_links(
-    text: str,
-    links: list[str],
-    *,
-    use_color: bool,
-) -> str:
-    if not links:
+def _restore_plain(text: str, kind: str, items: list[str]) -> str:
+    """Put items back in place of their placeholders, as they are."""
+    if not items:
         return text
-
-    if not use_color:
-        return _LINK_PLACEHOLDER_RE.sub(
-            lambda m: (
-                links[idx] if 0 <= (idx := int(m.group(1))) < len(links) else m.group(0)
-            ),
-            text,
-        )
-
-    tokens = _SGR_OR_LINK_RE.split(text)
-    active_sgr = ""
-    parts: list[str] = []
-    for idx, tok in enumerate(tokens):
-        if not tok:
-            continue
-        if tok.startswith("\x1b["):
-            active_sgr = "" if tok in (RESET, "\033[m") else f"{active_sgr}{tok}"
-            parts.append(tok)
-            continue
-        if placeholder_m := _LINK_PLACEHOLDER_RE.fullmatch(tok):
-            link_idx = int(placeholder_m.group(1))
-            if 0 <= link_idx < len(links):
-                rendered = links[link_idx]
-                if active_sgr:
-                    rendered = rendered.replace(RESET, f"{RESET}{active_sgr}")
-                    nxt = _next_nonempty_token(tokens, idx + 1)
-                    if nxt in (RESET, "\033[m") and rendered.endswith(
-                        f"{RESET}{active_sgr}"
-                    ):
-                        rendered = rendered[: -len(active_sgr)]
-                parts.append(rendered)
-                continue
-        parts.append(tok)
-    return "".join(parts)
-
-
-def _restore_code_spans(
-    text: str,
-    code_spans: list[str],
-    *,
-    use_color: bool,
-) -> str:
-    if not code_spans:
-        return text
-
-    if not use_color:
-        return _CODE_PLACEHOLDER_RE.sub(
-            lambda m: (
-                code_spans[idx]
-                if 0 <= (idx := int(m.group(1))) < len(code_spans)
-                else m.group(0)
-            ),
-            text,
-        )
-
-    tokens = _SGR_OR_PLACEHOLDER_RE.split(text)
-    active_sgr = ""
-    parts: list[str] = []
-    for idx, tok in enumerate(tokens):
-        if not tok:
-            continue
-        if tok.startswith("\x1b["):
-            active_sgr = "" if tok in (RESET, "\033[m") else f"{active_sgr}{tok}"
-            parts.append(tok)
-            continue
-        if placeholder_m := _CODE_PLACEHOLDER_RE.fullmatch(tok):
-            span_idx = int(placeholder_m.group(1))
-            if 0 <= span_idx < len(code_spans):
-                code = code_spans[span_idx]
-                nxt = _next_nonempty_token(tokens, idx + 1)
-                if active_sgr and nxt in (RESET, "\033[m"):
-                    parts.append(f"{YELLOW}{code}")
-                else:
-                    parts.append(f"{YELLOW}{code}{RESET}{active_sgr}")
-                continue
-        parts.append(tok)
-    return "".join(parts)
-
-
-def _restore_escapes(text: str, escapes: list[str]) -> str:
-    if not escapes:
-        return text
-    return _ESCAPE_PLACEHOLDER_RE.sub(
-        lambda m: (
-            escapes[idx] if 0 <= (idx := int(m.group(1))) < len(escapes) else m.group(0)
-        ),
+    return _PLACEHOLDER_RES[kind].sub(
+        lambda m: items[idx] if (idx := int(m.group(1))) < len(items) else m.group(0),
         text,
     )
+
+
+def _fit_link(rendered: str, active_sgr: str, closes: bool) -> str:
+    if not active_sgr:
+        return rendered
+    rendered = rendered.replace(RESET, f"{RESET}{active_sgr}")
+    if closes and rendered.endswith(f"{RESET}{active_sgr}"):
+        return rendered[: -len(active_sgr)]
+    return rendered
+
+
+def _fit_code_span(code: str, active_sgr: str, closes: bool) -> str:
+    if active_sgr and closes:
+        return f"{YELLOW}{code}"
+    return f"{YELLOW}{code}{RESET}{active_sgr}"
+
+
+def _restore_styled(
+    text: str,
+    kind: str,
+    items: list[str],
+    fit: Callable[[str, str, bool], str],
+) -> str:
+    """
+    Put items back in place of their placeholders, inside styled text.
+    fit(item, active_sgr, closes) gives the item as it reads where the
+    style active_sgr surrounds it. closes tells that a reset follows right
+    after, so the item need not bring the style back itself.
+    """
+    if not items:
+        return text
+    resets = (RESET, "\033[m")
+    tokens = _SGR_OR_PLACEHOLDER_RES[kind].split(text)
+    active_sgr = ""
+    parts: list[str] = []
+    for idx, tok in enumerate(tokens):
+        if not tok:
+            continue
+        if tok.startswith("\x1b["):
+            active_sgr = "" if tok in resets else f"{active_sgr}{tok}"
+            parts.append(tok)
+            continue
+        placeholder_m = _PLACEHOLDER_RES[kind].fullmatch(tok)
+        if placeholder_m and (item_idx := int(placeholder_m.group(1))) < len(items):
+            closes = _next_nonempty_token(tokens, idx + 1) in resets
+            parts.append(fit(items[item_idx], active_sgr, closes))
+        else:
+            parts.append(tok)
+    return "".join(parts)
 
 
 def _render_masked_segment(
@@ -498,9 +460,13 @@ def _render_masked_segment(
 ) -> str:
     no_links, links = _extract_links(masked, use_color=use_color)
     styled = _style_emphasis(no_links, use_color=use_color)
-    with_links = _restore_links(styled, links, use_color=use_color)
-    with_code = _restore_code_spans(with_links, code_spans, use_color=use_color)
-    return _restore_escapes(with_code, escapes)
+    if use_color:
+        styled = _restore_styled(styled, "L", links, _fit_link)
+        styled = _restore_styled(styled, "C", code_spans, _fit_code_span)
+    else:
+        styled = _restore_plain(styled, "L", links)
+        styled = _restore_plain(styled, "C", code_spans)
+    return _restore_plain(styled, "E", escapes)
 
 
 def render_inline_markdown(text: str, *, use_color: bool = True) -> str:
@@ -594,6 +560,15 @@ def _render_prose_line(
     return wrap_ansi_lines([body], max_width) if max_width is not None else [body]
 
 
+@functools.lru_cache(maxsize=4096)
+def _render_prose_line_cached(
+    line: str,
+    use_color: bool,
+    max_width: int | None,
+) -> tuple[str, ...]:
+    return tuple(_render_prose_line(line, use_color=use_color, max_width=max_width))
+
+
 def render_prose_lines(
     text: str,
     *,
@@ -606,13 +581,8 @@ def render_prose_lines(
 
     out: list[str] = []
     for line in text.split("\n"):
-        out.extend(_render_prose_line(line, use_color=use_color, max_width=max_width))
+        out.extend(_render_prose_line_cached(line, use_color, max_width))
     return out
-
-
-def _wrap_cell_ansi(text: str, width: int) -> list[str]:
-    """Wrap an ANSI-styled table cell to width columns while preserving SGR."""
-    return wrap_ansi_lines([text], width)
 
 
 def _align_ansi_cell(text: str, width: int, align: str) -> str:
@@ -670,16 +640,15 @@ def _cell_display_width(cell: str) -> int:
     return max((display_width(part) for part in cell.split("\n")), default=0)
 
 
-def render_table_lines(
+@functools.lru_cache(maxsize=256)
+def _render_table_lines_cached(
     block: TableBlock,
-    *,
-    max_width: int = 80,
-    use_color: bool = True,
-) -> list[str]:
-    """Render a TableBlock into Unicode box-drawn ANSI lines within max_width."""
+    max_width: int,
+    use_color: bool,
+) -> tuple[str, ...]:
     ncols = len(block.headers)
     if ncols == 0:
-        return []
+        return ()
 
     hdr_style = f"{BOLD}{CYAN}"
     styled_headers: list[str] = []
@@ -714,7 +683,7 @@ def render_table_lines(
         return f"{GRAY}{raw}{RESET}" if use_color else raw
 
     def _emit_row(cells: list[str]) -> list[str]:
-        wrapped = [_wrap_cell_ansi(cells[j], widths[j]) for j in range(ncols)]
+        wrapped = [wrap_ansi_lines([cells[j]], widths[j]) for j in range(ncols)]
         height = max(len(col_lines) for col_lines in wrapped)
         row_out: list[str] = []
         for r_idx in range(height):
@@ -735,4 +704,14 @@ def render_table_lines(
     for row in styled_rows:
         out.extend(_emit_row(row))
     out.append(_border("╰", "┴", "╯"))
-    return out
+    return tuple(out)
+
+
+def render_table_lines(
+    block: TableBlock,
+    *,
+    max_width: int = 80,
+    use_color: bool = True,
+) -> list[str]:
+    """Render a TableBlock into Unicode box-drawn ANSI lines within max_width."""
+    return list(_render_table_lines_cached(block, max_width, use_color))

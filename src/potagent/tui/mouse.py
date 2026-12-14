@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import time
 from typing import TYPE_CHECKING
 
+from potagent.tui.view import expand_chat_lines
+from potagent.ui.ansi import strip_ansi
 from potagent.ui.input import parse_sgr_mouse
 from potagent.ui.selection import (
+    RowMeta,
     Selection,
+    clip_selection_start,
     extract_selected_text,
     find_line_selection,
     find_word_span,
@@ -16,6 +21,10 @@ if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
 
 MULTI_CLICK_WINDOW = 0.45
+# While a selection is dragged against the top or the bottom of the chat,
+# the chat scrolls this many rows, this often (seconds)
+AUTOSCROLL_ROWS = 2
+AUTOSCROLL_INTERVAL = 0.05
 
 
 def scroll_lines(tui: InlineTUI, delta: int) -> None:
@@ -71,22 +80,73 @@ def toggle_tool(tui: InlineTUI, block_id: str) -> None:
                 tui._toggled_stream_tools.add(block_id)
 
 
-def copy_selection(tui: InlineTUI, sel: Selection) -> None:
-    """Extract selected text from the last rendered frame and copy it."""
-    tui._selection = sel
+def _copy_rows(
+    tui: InlineTUI, plain_rows: list[str], meta: list[RowMeta], sel: Selection
+) -> None:
     cols, _rows = tui._get_size()
-    min_cols = [m.min_col for m in tui._last_frame_meta]
-    max_cols = [m.max_col for m in tui._last_frame_meta]
     extracted = extract_selected_text(
-        tui._last_frame_plain,
+        plain_rows,
         sel,
         cols,
-        row_min_cols=min_cols,
-        row_max_cols=max_cols,
+        row_min_cols=[m.min_col for m in meta],
+        row_max_cols=[m.max_col for m in meta],
     )
     if extracted:
         tui._clipboard_fn(extracted)
         tui._hint_notice = f"Copied {len(extracted)} chars"
+
+
+def copy_selection(tui: InlineTUI, sel: Selection) -> None:
+    """Extract selected text from the last rendered frame and copy it."""
+    tui._selection = sel
+    _copy_rows(tui, tui._last_frame_plain, tui._last_frame_meta, sel)
+
+
+def _copy_scrolled_selection(tui: InlineTUI, sel: Selection) -> None:
+    """
+    Copy a selection whose start was scrolled out of view. The frame holds
+    only a part of it, so its rows are taken from the chat itself.
+    """
+    cols, _rows = tui._get_size()
+    height = tui._chat_height
+    top = min(sel.start_row, sel.end_row)
+    bottom = max(sel.start_row, sel.end_row)
+    with tui._render_lock:
+        lines, meta = expand_chat_lines(
+            tui, cols, max_rows=tui._scroll_offset + height - top
+        )
+    # The chat line that screen row `top` shows, or would show
+    first = max(0, len(lines) - tui._scroll_offset - height + top)
+    last = first + bottom - top + 1
+    in_rows = Selection(
+        sel.start_row - top,
+        sel.start_col,
+        sel.end_row - top,
+        sel.end_col,
+        rectangular=sel.rectangular,
+    )
+    plain_rows = [strip_ansi(line) for line in lines[first:last]]
+    _copy_rows(tui, plain_rows, meta[first:last], in_rows)
+    tui._selection = clip_selection_start(sel, height - 1, cols)
+
+
+def autoscroll_selection(tui: InlineTUI) -> bool:
+    """
+    Scroll the chat a step while a selection is dragged against its top or
+    its bottom, and tell whether it did. A terminal reports the mouse only
+    when it moves, so this is called on a timer for as long as it is held
+    there: the wake flag asks the key reader for the next call.
+    """
+    if not tui._selecting or tui._selection is None or not tui._drag_edge:
+        return False
+    tui._wake_flag[0] = True
+    now = time.monotonic()
+    if now - tui._autoscrolled_at < AUTOSCROLL_INTERVAL:
+        return False
+    tui._autoscrolled_at = now
+    # The frame drawn next keeps the offset inside the chat
+    tui._scroll_offset = max(0, tui._scroll_offset + tui._drag_edge * AUTOSCROLL_ROWS)
+    return True
 
 
 def _handle_wheel(tui: InlineTUI, action: str, row: int) -> bool:
@@ -199,6 +259,8 @@ def _handle_press(tui: InlineTUI, row: int, col: int, alt_held: bool) -> bool:
     tui._last_click_time = now
     tui._last_click_pos = (row, col)
     tui._hint_notice = None
+    tui._select_anchor = None
+    tui._drag_edge = 0
 
     if not alt_held and _handle_meta_click(tui, row, col, now):
         return True
@@ -207,12 +269,21 @@ def _handle_press(tui: InlineTUI, row: int, col: int, alt_held: bool) -> bool:
 
     tui._selection = Selection(row, col, row, col, rectangular=alt_held)
     tui._selecting = True
+    if row < tui._chat_height:
+        tui._select_anchor = tui._scroll_offset + tui._chat_height - 1 - row
     return True
 
 
 def _handle_drag(tui: InlineTUI, row: int, col: int, alt_held: bool) -> bool:
     if not tui._selecting or tui._selection is None:
         return False
+    if tui._select_anchor is not None:
+        # A selection started in the chat stays in it, and scrolls it when
+        # dragged to its first row or below its last one
+        last_row = tui._chat_height - 1
+        tui._drag_edge = 1 if row <= 0 else -1 if row > last_row else 0
+        row = max(0, min(row, last_row))
+        autoscroll_selection(tui)
     tui._selection = Selection(
         tui._selection.start_row,
         tui._selection.start_col,
@@ -227,6 +298,12 @@ def _handle_release(tui: InlineTUI, row: int, col: int) -> bool:
     if not tui._selecting or tui._selection is None:
         return False
     tui._selecting = False
+    tui._drag_edge = 0
+    anchored = tui._select_anchor is not None
+    tui._select_anchor = None
+    last_row = tui._chat_height - 1
+    if anchored:
+        row = max(0, min(row, last_row))
     sel = Selection(
         tui._selection.start_row,
         tui._selection.start_col,
@@ -241,7 +318,10 @@ def _handle_release(tui: InlineTUI, row: int, col: int) -> bool:
             if tid is not None:
                 toggle_thinking(tui, tid)
         return True
-    copy_selection(tui, sel)
+    if anchored and not 0 <= sel.start_row <= last_row:
+        _copy_scrolled_selection(tui, sel)
+    else:
+        copy_selection(tui, sel)
     return True
 
 
