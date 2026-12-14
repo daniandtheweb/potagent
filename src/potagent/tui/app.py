@@ -15,6 +15,7 @@ from typing import Any, TextIO
 
 from potagent import __version__
 from potagent.config import Config
+from potagent.images import ImageAttachment
 from potagent.paths import GitInfo, detect_git_info
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.llamacpp.thinking import merge_thinking_defaults
@@ -28,6 +29,7 @@ from potagent.sessions import (
 from potagent.tools.registry import build_default_registry
 from potagent.tools.spec import TodoItem
 from potagent.tree import ChatEntry, ConversationTree
+from potagent.tui import attachments as tui_attachments
 from potagent.tui import commands as tui_commands
 from potagent.tui import mouse as tui_mouse
 from potagent.tui import pickers as tui_pickers
@@ -40,11 +42,17 @@ from potagent.ui.ansi import (
     RESET,
     YELLOW,
     copy_to_clipboard,
+    read_clipboard_image,
     truncate_display,
 )
 from potagent.ui.banner import render_banner, render_duomo_vecchio_icon
 from potagent.ui.input import TerminalError, TTYKeyReader, _raw_input_mode
-from potagent.ui.prompt import CompletionItem, PromptBuffer, PromptFooter
+from potagent.ui.prompt import (
+    CompletionItem,
+    PromptBuffer,
+    PromptFooter,
+    expand_image_chips,
+)
 from potagent.ui.selection import RowMeta, Selection
 
 CTRL_C_EXIT_WINDOW = 1.5
@@ -73,6 +81,7 @@ class InlineTUI:
         active_model: str | None,
         n_ctx: int | None,
         thinking_caps: ThinkingCaps | None = None,
+        vision: bool | None = None,
         sessions_dir: Path | None = None,
         initial_session: LoadedSession | None = None,
         open_resume_on_start: bool = False,
@@ -80,6 +89,7 @@ class InlineTUI:
         key_reader: Callable[[], tuple[str, str]] | None = None,
         size_fn: Callable[[], tuple[int, int]] | None = None,
         clipboard_fn: Callable[[str], None] | None = None,
+        clipboard_image_fn: Callable[[], bytes | None] | None = None,
         clock_fn: Callable[[], float] | None = None,
     ) -> None:
         self.config = config
@@ -92,6 +102,9 @@ class InlineTUI:
         self.thinking_caps: ThinkingCaps = self._merge_caps_for_model(
             base_caps, active_model
         )
+        # Whether the active model takes images; None when the server does
+        # not say, in which case images are sent and the server decides.
+        self.vision = vision
         self.messages: list[dict[str, Any]] = []
         if config.system_prompt:
             self.messages.append({"role": "system", "content": config.system_prompt})
@@ -122,6 +135,7 @@ class InlineTUI:
         self._clipboard_fn = clipboard_fn or (
             lambda txt: copy_to_clipboard(txt, self.out)
         )
+        self._clipboard_image_fn = clipboard_image_fn or read_clipboard_image
         self._clock_fn = clock_fn or time.monotonic
 
         self._use_color = (
@@ -130,6 +144,9 @@ class InlineTUI:
             and not os.environ.get("NO_COLOR")
         )
         self._prompt = PromptBuffer()
+        # Images attached in this run, by the number on their prompt chip.
+        # Kept after sending so a prompt recalled from history still has them.
+        self._images: dict[int, ImageAttachment] = {}
         self._resize_flag = [False]
         self._chat_entries: list[ChatEntry] = []
         self._next_entry_id = 1
@@ -325,13 +342,15 @@ class InlineTUI:
             return self._session.session_id
         return None
 
+    def _model_info(self, model_id: str | None) -> ModelInfo | None:
+        return next((m for m in self.models if m.id == model_id), None)
+
     def _merge_caps_for_model(
         self, caps: ThinkingCaps, model_id: str | None
     ) -> ThinkingCaps:
         if not model_id:
             return caps
-        match = next((m for m in self.models if m.id == model_id), None)
-        return merge_thinking_defaults(caps, match)
+        return merge_thinking_defaults(caps, self._model_info(model_id))
 
     def _refresh_git_info(self, *, force: bool = False) -> None:
         now = time.monotonic()
@@ -595,7 +614,7 @@ class InlineTUI:
         if self._loading_model is not None:
             with self._render_lock:
                 self._pending_prompts.append(submitted)
-                preview = truncate_display(submitted, 60)
+                preview = truncate_display(expand_image_chips(submitted), 60)
                 self._append_chat(
                     self._c(
                         DIM,
@@ -612,8 +631,14 @@ class InlineTUI:
         return True
 
     def _apply_prompt_key(self, kind: str, val: str) -> None:
-        if kind in ("char", "paste"):
+        if kind == "char":
             self._prompt.insert(val)
+            return
+        if kind == "paste":
+            tui_attachments.paste_text(self, val)
+            return
+        if kind == "ctrl+v":
+            tui_attachments.paste_clipboard_image(self)
             return
         if kind == "newline":
             self._prompt.insert("\n")
@@ -686,6 +711,7 @@ class InlineTUI:
         if kind in (
             "char",
             "paste",
+            "ctrl+v",
             "newline",
             "backspace",
             "delete",

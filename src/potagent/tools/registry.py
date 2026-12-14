@@ -108,6 +108,8 @@ class ToolRegistry:
                 output = spec.handler(args, **handler_kwargs)
             except Exception as exc:
                 return ToolExecutionResult(f"Error: {exc}", is_error=True)
+            if isinstance(output, ToolExecutionResult):
+                return output
             return ToolExecutionResult(output=output, is_error=False)
 
         if is_cancelled is None or spec.supports_cancel:

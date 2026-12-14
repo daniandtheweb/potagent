@@ -6,6 +6,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from potagent.images import ImageAttachment
+
 VALID_TODO_STATUSES: tuple[str, ...] = (
     "pending",
     "in_progress",
@@ -31,6 +33,8 @@ class ToolExecutionResult:
 
     output: str
     is_error: bool = False
+    # Images the tool shows to the model along with its text output
+    images: tuple[ImageAttachment, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,7 +44,8 @@ class ToolSpec:
     name: str
     description: str
     parameters: dict[str, Any]
-    handler: Callable[..., str]
+    # Returns the output text, or a full result when there is more to it
+    handler: Callable[..., str | ToolExecutionResult]
     risk: ToolRisk = "read"
     supports_cancel: bool = False
     supports_output_stream: bool = False

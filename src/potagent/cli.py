@@ -10,6 +10,7 @@ from typing import Any
 
 from potagent import __version__
 from potagent.config import Config, ensure_config_files, load_config
+from potagent.images import load_image_file
 from potagent.paths import AppPaths, resolve_paths
 from potagent.providers.llamacpp.client import LlamaClient, fetch_model_props
 from potagent.providers.models import format_models_table, select_tui_model
@@ -79,6 +80,16 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "-p", "--prompt", help="Run a single prompt non-interactively and exit"
+    )
+    parser.add_argument(
+        "-i",
+        "--image",
+        dest="images",
+        action="append",
+        type=Path,
+        default=[],
+        metavar="PATH",
+        help="Attach an image to the -p prompt (repeatable; needs a vision model)",
     )
     parser.add_argument(
         "-c",
@@ -207,9 +218,18 @@ def _resolve_session_resume(
 
 
 def _run_prompt_command(
-    cfg: Config, prompt: str, loaded_session: LoadedSession | None
+    cfg: Config,
+    prompt: str,
+    loaded_session: LoadedSession | None,
+    image_paths: Sequence[Path] = (),
 ) -> int:
     from potagent.oneshot import connect_and_init, run_turn
+
+    try:
+        images = [load_image_file(path) for path in image_paths]
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
     try:
         state = connect_and_init(cfg, initial_session=loaded_session)
@@ -219,7 +239,12 @@ def _run_prompt_command(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 
-    ok = run_turn(state, prompt)
+    if images and state.vision is False:
+        model = state.active_model or "The model"
+        print(f"Error: {model} has no vision support.", file=sys.stderr)
+        return 1
+
+    ok = run_turn(state, prompt, images)
     return 0 if ok else 1
 
 
@@ -244,6 +269,7 @@ def _run_tui_command(
     props = fetch_model_props(client, server, active_model, models)
     n_ctx = props.n_ctx if props is not None else None
     thinking_caps = props.thinking_caps if props is not None else None
+    vision = props.vision if props is not None else None
 
     from potagent.tui.app import InlineTUI
     from potagent.ui.input import TerminalError
@@ -256,6 +282,7 @@ def _run_tui_command(
         active_model=active_model,
         n_ctx=n_ctx,
         thinking_caps=thinking_caps,
+        vision=vision,
         sessions_dir=paths.sessions_dir,
         initial_session=loaded_session,
         open_resume_on_start=open_picker,
@@ -272,7 +299,10 @@ def _run_tui_command(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point for `potagent` and `pota`."""
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.images and args.prompt is None:
+        parser.error("-i/--image requires -p/--prompt")
     loaded = _load_cli_config(args)
     if loaded is None:
         return 1
@@ -287,6 +317,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     loaded_session, open_picker = resolved
 
     if args.prompt is not None:
-        return _run_prompt_command(cfg, args.prompt, loaded_session)
+        return _run_prompt_command(cfg, args.prompt, loaded_session, args.images)
 
     return _run_tui_command(cfg, paths, loaded_session, open_picker=open_picker)

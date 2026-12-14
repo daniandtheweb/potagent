@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from potagent.images import image_label
 from potagent.ui.ansi import (
     BOLD,
     CYAN,
@@ -34,14 +35,65 @@ class CompletionItem:
 
 PROMPT_TAB_WIDTH = 4
 
+# An attached image sits in the prompt text as one private-use character
+# (plane 16, which no keyboard or font produces), so the cursor, Backspace
+# and word wrapping all treat "[Image #1]" as a single object.
+_IMAGE_CHIP_BASE = 0x100000
+_IMAGE_CHIP_LAST = 0x10FFFD
+
+
+def image_chip(number: int) -> str:
+    """The prompt character that stands for attached image number."""
+    if not 0 < number <= _IMAGE_CHIP_LAST - _IMAGE_CHIP_BASE:
+        raise ValueError(f"Image number out of range: {number}")
+    return chr(_IMAGE_CHIP_BASE + number)
+
+
+def _is_image_chip(ch: str) -> bool:
+    return _IMAGE_CHIP_BASE <= ord(ch) <= _IMAGE_CHIP_LAST
+
+
+def split_image_chips(text: str) -> list[str | int]:
+    """Prompt text cut at its image chips: runs of text and image numbers."""
+    parts: list[str | int] = []
+    run: list[str] = []
+    for ch in text:
+        if not _is_image_chip(ch):
+            run.append(ch)
+            continue
+        if run:
+            parts.append("".join(run))
+            run = []
+        parts.append(ord(ch) - _IMAGE_CHIP_BASE)
+    if run:
+        parts.append("".join(run))
+    return parts
+
+
+def expand_image_chips(text: str) -> str:
+    """Prompt text with each image chip written out as its label."""
+    return "".join(
+        part if isinstance(part, str) else image_label(part)
+        for part in split_image_chips(text)
+    )
+
 
 def _cell_widths(text: str) -> list[int]:
     """Width of each prompt character; a tab is a fixed block of cells.
 
     A fixed width (not tab stops) keeps wrapping, the cursor column and the
-    rendered row in agreement without tracking the column of every tab.
+    rendered row in agreement without tracking the column of every tab. An
+    image chip is as wide as its label.
     """
-    return [PROMPT_TAB_WIDTH if ch == "\t" else width for ch, width in iter_cells(text)]
+    widths: list[int] = []
+    for ch, width in iter_cells(text):
+        if ch == "\t":
+            widths.append(PROMPT_TAB_WIDTH)
+        elif _is_image_chip(ch):
+            widths.append(len(image_label(ord(ch) - _IMAGE_CHIP_BASE)))
+        else:
+            widths.append(width)
+    return widths
 
 
 def sanitize_prompt_text(value: str) -> str:
@@ -49,13 +101,15 @@ def sanitize_prompt_text(value: str) -> str:
 
     Line endings become LF and tabs are kept (they are sent to the model as
     typed and drawn as a fixed-width gap); other control characters such as
-    ESC, NUL or BEL from a paste are dropped.
+    ESC, NUL or BEL from a paste are dropped. So are the characters that
+    stand for image chips: only an attached image may put one in the prompt.
     """
     clean = value.replace("\r\n", "\n").replace("\r", "\n")
     return "".join(
         ch
         for ch in clean
-        if ch in "\n\t" or not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F)
+        if ch in "\n\t"
+        or not (ord(ch) < 32 or 0x7F <= ord(ch) <= 0x9F or _is_image_chip(ch))
     )
 
 
@@ -73,6 +127,13 @@ class PromptBuffer:
         clean = sanitize_prompt_text(value)
         self.text = self.text[: self.cursor] + clean + self.text[self.cursor :]
         self.cursor += len(clean)
+        self.history_index = None
+
+    def insert_image(self, number: int) -> None:
+        """Put the chip of an attached image at the cursor."""
+        chip = image_chip(number)
+        self.text = self.text[: self.cursor] + chip + self.text[self.cursor :]
+        self.cursor += 1
         self.history_index = None
 
     def backspace(self) -> None:
@@ -443,6 +504,19 @@ def _render_completion_lines(
     return out
 
 
+def _style_prompt_row(raw_row: str, *, use_color: bool) -> str:
+    """A prompt row as drawn: tabs as gaps, image chips as colored labels."""
+    out: list[str] = []
+    for part in split_image_chips(raw_row):
+        if isinstance(part, str):
+            out.append(part.replace("\t", " " * PROMPT_TAB_WIDTH))
+        elif use_color:
+            out.append(f"{CYAN}{image_label(part)}{RESET}")
+        else:
+            out.append(image_label(part))
+    return "".join(out)
+
+
 def render_prompt_block(
     buf: PromptBuffer,
     *,
@@ -504,8 +578,8 @@ def render_prompt_block(
     )
     lines = [*completion_lines, top]
     for r_idx, raw_row in enumerate(visible):
-        row = raw_row.replace("\t", " " * PROMPT_TAB_WIDTH)
-        row_display = row
+        row = expand_image_chips(raw_row).replace("\t", " " * PROMPT_TAB_WIDTH)
+        row_display = _style_prompt_row(raw_row, use_color=use_color)
         if (
             ghost_text
             and r_idx == vis_c_row
@@ -515,7 +589,7 @@ def render_prompt_block(
             avail = max(0, inner_w - display_width(row))
             g_vis = truncate_display(ghost_text, avail, suffix="")
             if g_vis:
-                row_display = f"{row}{dim_c}{g_vis}{rst}"
+                row_display = f"{row_display}{dim_c}{g_vis}{rst}"
         padded = pad_display(row_display, inner_w)
         lines.append(f"{border_c}│{rst} {padded} {border_c}│{rst}")
     lines.append(bottom)

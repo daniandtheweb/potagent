@@ -19,7 +19,8 @@ from potagent.providers.events import (
     ToolCallDelta,
     UsageProgress,
 )
-from potagent.providers.llamacpp.client import LlamaClient
+from potagent.providers.llamacpp.client import LlamaClient, fetch_model_props
+from potagent.providers.models import model_vision
 from potagent.providers.types import (
     LlamaAPIError,
     LlamaError,
@@ -283,6 +284,13 @@ def test_router_mode_detection_props_and_load_unload() -> None:
         props = client.get_model_props("model-a", router_mode=True, autoload=False)
         assert props.n_ctx == 32768
         assert props.total_slots == 1
+        assert props.vision is False
+        # /props answers for the loaded model; the model list only fills in.
+        assert model_vision(props, models[0]) is False
+        assert model_vision(None, models[0]) is True
+        assert model_vision(None, models[1]) is None
+        fetched = fetch_model_props(client, info, "model-a", models)
+        assert fetched is not None and fetched.vision is False
 
         target_id = "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M"
         with pytest.raises(LlamaAPIError) as exc_info:

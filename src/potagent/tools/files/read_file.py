@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from potagent.images import format_image_size, load_image_file, sniff_image_mime
 from potagent.tools.common import (
     READ_MAX_BYTES,
     READ_MAX_LINES,
@@ -12,10 +13,10 @@ from potagent.tools.common import (
     resolve_in_workspace,
     truncate_head,
 )
-from potagent.tools.spec import ToolSpec
+from potagent.tools.spec import ToolExecutionResult, ToolSpec
 
 
-def _run_read_file(root: Path, args: dict[str, Any]) -> str:
+def _run_read_file(root: Path, args: dict[str, Any]) -> str | ToolExecutionResult:
     raw_path = str(args["path"])
     target = resolve_in_workspace(root, raw_path)
     if not target.exists():
@@ -26,6 +27,13 @@ def _run_read_file(root: Path, args: dict[str, Any]) -> str:
     rel = target.relative_to(root).as_posix()
     with target.open("rb") as fh:
         head_bytes = fh.read(8192)
+    if sniff_image_mime(head_bytes) is not None:
+        # An image is shown to the model itself; the text only names it
+        image = load_image_file(target)
+        size = format_image_size(image.size)
+        return ToolExecutionResult(
+            output=f"[image {rel}: {image.mime}, {size}]", images=(image,)
+        )
     if is_binary_bytes(head_bytes):
         size = target.stat().st_size
         raise ValueError(f"Cannot read binary file {rel} ({size:,} bytes).")
@@ -77,8 +85,9 @@ def make_read_file_tool(root: Path) -> ToolSpec:
         name="read_file",
         description=(
             "Read line-numbered UTF-8 file contents (rejects binaries; caps "
-            "long outputs with a continuation start_line hint). Prefer this "
-            "over run_shell with cat/head/tail."
+            "long outputs with a continuation start_line hint), or view a "
+            "PNG, JPEG, GIF or BMP image. Prefer this over run_shell with "
+            "cat/head/tail."
         ),
         parameters={
             "type": "object",

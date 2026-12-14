@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -13,15 +12,7 @@ from potagent.compaction import (
     extract_compaction_summary,
     is_compaction_summary_message,
 )
-
-
-def _stringify_content(msg: Mapping[str, Any]) -> str:
-    content = msg.get("content")
-    if isinstance(content, str):
-        return content
-    if content is not None:
-        return json.dumps(content, ensure_ascii=False)
-    return ""
+from potagent.images import message_image_count, message_text
 
 
 def _format_tool_calls_brief(msg: Mapping[str, Any]) -> str:
@@ -103,7 +94,7 @@ def _format_single_message_full(
     if tc_lines:
         lines.append("[tool_calls]")
         lines.extend(tc_lines)
-    content = _stringify_content(msg).strip()
+    content = message_text(msg).strip()
     if content:
         lines.append(content)
     elif not tc_lines and not (isinstance(reasoning, str) and reasoning.strip()):
@@ -236,6 +227,8 @@ def _format_overview_row(
     tags: list[str] = []
     if isinstance(msg.get("reasoning_content"), str) and msg["reasoning_content"]:
         tags.append("+reasoning")
+    if image_count := message_image_count(msg):
+        tags.append("+1 image" if image_count == 1 else f"+{image_count} images")
     if _is_microcompacted_tool(msg):
         tags.append("microcompacted")
     tc_brief = _format_tool_calls_brief(msg)
@@ -245,7 +238,7 @@ def _format_overview_row(
     if idx == latest_summary_idx:
         preview = "(shown above)"
     else:
-        preview = _single_line_preview(_stringify_content(msg), 96)
+        preview = _single_line_preview(message_text(msg), 96)
         if preview == "(empty)" and tc_brief:
             preview = ""
     row = f"#{idx} [{lbl}] (~{est:,} tok){tag_str}"

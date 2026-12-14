@@ -29,6 +29,7 @@ _CTRL_BYTE_MAP: dict[int, str] = {
     0x05: "end",
     0x15: "ctrl+u",
     0x17: "ctrl+w",
+    0x16: "ctrl+v",
     0x0C: "ctrl+l",
     0x09: "tab",
 }
@@ -50,6 +51,7 @@ _CSI_KEY_MAP: dict[str, str] = {
     "1;5F": "ctrl+end",
     "13;2u": "newline",
     "13;5u": "newline",
+    "118;5u": "ctrl+v",
 }
 
 _SS3_MAP: dict[str, str] = {

@@ -33,9 +33,11 @@ from potagent.providers.llamacpp.thinking import (
     build_thinking_extra_body,
     resolve_effective_preserve,
 )
+from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, StreamCancel
 from potagent.tools.formatting import format_tool_args_preview
 from potagent.tree import ChatEntry, summarize_text
+from potagent.tui.attachments import resolve_prompt
 from potagent.tui.mouse import autoscroll_selection
 from potagent.ui.ansi import (
     DIM,
@@ -257,7 +259,8 @@ class _StreamTurnRunner:
 
     def __init__(self, tui: InlineTUI, user_text: str, *, poll_stdin: bool) -> None:
         self.tui = tui
-        self.user_text = user_text
+        # The prompt as shown ("[Image #1]" for a chip) and as sent
+        self.user_text, self._user_content = resolve_prompt(tui, user_text)
         self.poll_stdin = poll_stdin
 
         self._cancel = StreamCancel()
@@ -293,7 +296,7 @@ class _StreamTurnRunner:
         self._turn_entry_start = len(tui._chat_entries)
         tui._append_user(self.user_text)
         self._msg_start_len = len(tui.messages)
-        tui.messages.append({"role": "user", "content": self.user_text})
+        tui.messages.append({"role": "user", "content": self._user_content})
         self._turn_start = tui._clock_fn()
         tui._status_note = "Generating... (Esc to stop)"
         tui._clear_stream_buffers()
@@ -580,6 +583,7 @@ class _StreamTurnRunner:
                 auto_compact=tui.config.auto_compact,
                 compact_threshold=tui.config.compact_threshold,
                 on_tool_output=self._on_tool_output,
+                vision=tui.vision,
             ):
                 if self._handle_event(event):
                     self._on_stream_chunk()
@@ -685,6 +689,7 @@ class _StreamTurnRunner:
             tui.thinking_caps = tui._merge_caps_for_model(
                 props.thinking_caps, tui.active_model
             )
+            tui.vision = model_vision(props, tui._model_info(tui.active_model))
         except LlamaError:
             pass
 

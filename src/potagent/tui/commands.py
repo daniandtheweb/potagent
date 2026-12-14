@@ -9,6 +9,7 @@ from potagent.compaction import extract_compaction_summary
 from potagent.config import VALID_THINKING_EFFORTS
 from potagent.context_view import format_context_view
 from potagent.paths import resolve_paths
+from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
 from potagent.sessions import resolve_session_path
 from potagent.tui.completions import (
@@ -461,6 +462,7 @@ def _cmd_props(tui: InlineTUI, _arg: str) -> None:
         return
     tui.n_ctx = props.n_ctx or tui.n_ctx
     tui.thinking_caps = tui._merge_caps_for_model(props.thinking_caps, tui.active_model)
+    tui.vision = model_vision(props, tui._model_info(tui.active_model))
     lines = [f"Model: {props.model_id or '(unknown)'}"]
     if props.n_ctx is not None:
         lines.append(f"  n_ctx: {props.n_ctx:,}")
@@ -468,6 +470,8 @@ def _cmd_props(tui: InlineTUI, _arg: str) -> None:
         lines.append(f"  total_slots: {props.total_slots}")
     if props.model_path:
         lines.append(f"  model_path: {props.model_path}")
+    if tui.vision is not None:
+        lines.append(f"  vision: {'yes' if tui.vision else 'no'}")
     for cap_ln in thinking_caps_lines(tui.thinking_caps):
         lines.append(f"  {cap_ln.strip()}")
     lines.append("")

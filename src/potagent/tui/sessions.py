@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from potagent.images import message_text
 from potagent.sessions import LoadedSession, SessionRecorder, load_session
-from potagent.tree import ConversationTree, summarize_text
+from potagent.tree import ConversationTree, TreeNode, summarize_text
+from potagent.tui.attachments import prompt_text_from_content
 from potagent.ui.ansi import DIM, RED, YELLOW
 from potagent.ui.prompt import sanitize_prompt_text
 
@@ -104,6 +106,27 @@ def resume_session_path(tui: InlineTUI, path: Path) -> None:
     apply_loaded_session(tui, loaded)
 
 
+def _sent_user_content(tui: InlineTUI, user_node: TreeNode) -> list[Any] | None:
+    """The content a user node's prompt was sent with, if it carried images.
+
+    A user node holds the history before its prompt; the message itself is
+    the next one in the history of the reply under it.
+    """
+    reply = tui._tree.get(user_node.children[0]) if user_node.children else None
+    idx = len(user_node.messages)
+    if reply is None or idx >= len(reply.messages):
+        return None
+    msg = reply.messages[idx]
+    content = msg.get("content")
+    if (
+        msg.get("role") != "user"
+        or not isinstance(content, list)
+        or message_text(msg) != user_node.user_text
+    ):
+        return None
+    return content
+
+
 def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
     """Jump or branch to the selected /tree node and update prompt/messages."""
     target = tui._tree.get(node_id)
@@ -127,6 +150,9 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
         if prefill is not None:
             # Prompts saved by older sessions may still contain tabs.
             tui._prompt.text = sanitize_prompt_text(prefill)
+            sent = _sent_user_content(tui, target)
+            if sent is not None:
+                tui._prompt.text = prompt_text_from_content(tui, sent)
             tui._prompt.cursor = len(tui._prompt.text)
             tui._completion_idx = 0
             tui._completions_dismissed = False

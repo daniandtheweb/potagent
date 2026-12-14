@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from potagent.providers.types import ModelInfo, ServerInfo
+from potagent.providers.types import ModelInfo, ModelProps, ServerInfo
 
 
 def sort_models(models: list[ModelInfo]) -> list[ModelInfo]:
@@ -27,6 +27,19 @@ def format_models_table(
             mods = ""
         lines.append(f"  {marker} [{idx}] {m.id} [{m.status}{ctx}{mods}]")
     return "\n".join(lines)
+
+
+def model_vision(props: ModelProps | None, info: ModelInfo | None) -> bool | None:
+    """Whether a model takes images, or None when the server does not say.
+
+    /props answers for a loaded model; the router's model list can only
+    confirm vision, since a model it lists without modalities reads as text.
+    """
+    if props is not None and props.vision is not None:
+        return props.vision
+    if info is not None and "image" in info.input_modalities:
+        return True
+    return None
 
 
 def select_initial_model(

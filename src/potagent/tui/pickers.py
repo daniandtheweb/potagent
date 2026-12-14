@@ -8,6 +8,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from potagent.providers.llamacpp.thinking import merge_thinking_defaults
+from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
 from potagent.sessions import list_sessions
 from potagent.tui.completions import available_effort_levels
@@ -293,6 +294,7 @@ def _apply_model_loaded(
     models: list[ModelInfo],
     new_ctx: int | None,
     new_caps: ThinkingCaps,
+    new_vision: bool | None,
 ) -> None:
     with tui._render_lock:
         if gen != tui._load_gen:
@@ -304,6 +306,7 @@ def _apply_model_loaded(
         tui._ready_model = target_id
         tui.n_ctx = new_ctx
         tui.thinking_caps = new_caps
+        tui.vision = new_vision
         ctx_txt = f" (ctx {new_ctx:,})" if new_ctx else ""
         tui._append_chat(tui._c(GREEN, f"Ready: {target_id}{ctx_txt}"))
         _maybe_warn_effort_mismatch(tui, target_id, new_caps)
@@ -362,17 +365,19 @@ def switch_and_load_model(tui: InlineTUI, target_id: str) -> None:
             )
             new_ctx: int | None = loaded_info.n_ctx
             new_caps = merge_thinking_defaults(ThinkingCaps(), matched_info)
+            new_vision = model_vision(None, matched_info)
             try:
                 props = tui.client.get_model_props_when_ready(target_id)
                 if props.n_ctx:
                     new_ctx = props.n_ctx
                 new_caps = merge_thinking_defaults(props.thinking_caps, matched_info)
+                new_vision = model_vision(props, matched_info)
             except LlamaError:
                 pass
         except LlamaError as exc:
             _apply_model_load_error(tui, target_id, gen, exc)
             return
 
-        _apply_model_loaded(tui, target_id, gen, models, new_ctx, new_caps)
+        _apply_model_loaded(tui, target_id, gen, models, new_ctx, new_caps, new_vision)
 
     threading.Thread(target=_load_worker, daemon=True).start()

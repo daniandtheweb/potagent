@@ -26,6 +26,7 @@ from potagent.providers.llamacpp.thinking import (
     parse_chat_template_kwargs,
     parse_thinking_caps,
 )
+from potagent.providers.models import model_vision
 from potagent.providers.types import (
     LlamaAPIError,
     LlamaConnectionError,
@@ -453,6 +454,12 @@ class LlamaClient:
             if isinstance(gen_settings, Mapping)
             else None
         )
+        modalities = data.get("modalities")
+        vision = (
+            bool(modalities["vision"])
+            if isinstance(modalities, Mapping) and "vision" in modalities
+            else None
+        )
         fallback_id = data.get("model_alias") or data.get("model_path") or ""
         resolved_id = model or str(fallback_id)
         return ModelProps(
@@ -461,6 +468,7 @@ class LlamaClient:
             total_slots=_parse_int(data.get("total_slots")),
             model_path=str(data.get("model_path") or ""),
             thinking_caps=parse_thinking_caps(data),
+            vision=vision,
         )
 
     def load_model(self, model: str) -> dict[str, Any]:
@@ -693,6 +701,7 @@ def fetch_model_props(
                 props,
                 n_ctx=props.n_ctx or server.n_ctx,
                 thinking_caps=caps,
+                vision=model_vision(props, model_info),
             )
         except LlamaError:
             if server.n_ctx or server.thinking_caps.known or model_info is not None:
@@ -701,6 +710,7 @@ def fetch_model_props(
                     model_id=model_id or "",
                     n_ctx=server.n_ctx,
                     thinking_caps=caps,
+                    vision=model_vision(None, model_info),
                 )
             return None
 
@@ -715,6 +725,7 @@ def fetch_model_props(
                 props,
                 n_ctx=props.n_ctx or model_info.n_ctx,
                 thinking_caps=caps,
+                vision=model_vision(props, model_info),
             )
         except LlamaError:
             pass
@@ -724,5 +735,6 @@ def fetch_model_props(
             model_id=model_id,
             n_ctx=model_info.n_ctx,
             thinking_caps=merge_thinking_defaults(ThinkingCaps(), model_info),
+            vision=model_vision(None, model_info),
         )
     return None

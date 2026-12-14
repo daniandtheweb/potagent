@@ -15,6 +15,7 @@ from potagent.compaction import (
     maybe_auto_compact,
 )
 from potagent.config import DEFAULT_AGENTS_MD
+from potagent.images import build_tool_content, without_images
 from potagent.providers.events import (
     ReasoningDelta,
     StreamDone,
@@ -287,6 +288,7 @@ class _AgentTurnRunner:
         compact_threshold: float = DEFAULT_COMPACT_THRESHOLD,
         keep_recent_ratio: float = DEFAULT_KEEP_RECENT_RATIO,
         on_tool_output: Callable[[ToolCall, str], None] | None = None,
+        vision: bool | None = None,
     ) -> None:
         self.client = client
         self.messages = messages
@@ -305,6 +307,7 @@ class _AgentTurnRunner:
         self.compact_threshold = compact_threshold
         self.keep_recent_ratio = keep_recent_ratio
         self.on_tool_output = on_tool_output
+        self.vision = vision
 
         self._tool_schemas = registry.schemas() if registry is not None else []
         self._sys_prefix = self._build_system_prefix()
@@ -381,6 +384,10 @@ class _AgentTurnRunner:
 
     def _stream_once(self, step: int) -> Generator[AgentEvent, None, _StepResult]:
         req_messages = [*self._sys_prefix, *self.messages]
+        if self.vision is False:
+            # A model without vision rejects images: send only their labels.
+            # The history keeps them for a later model that can see.
+            req_messages = without_images(req_messages)
         reasoning_parts: list[str] = []
         text_parts: list[str] = []
         pending_calls: dict[int, dict[str, str]] = {}
@@ -498,17 +505,24 @@ class _AgentTurnRunner:
 
             yield ToolCallStarted(call=call)
             result = self._invoke_tool(call)
+            output = result.output
+            images = result.images
+            if images and self.vision is False:
+                # Say so in the result, or the model would describe an
+                # image it never saw.
+                output = f"{output}\n[not shown: this model has no vision support]"
+                images = ()
             self.messages.append(
                 {
                     "role": "tool",
                     "tool_call_id": call.id,
                     "name": call.name,
-                    "content": result.output,
+                    "content": build_tool_content(output, images),
                 }
             )
             yield ToolCallFinished(
                 call=call,
-                output=result.output,
+                output=output,
                 is_error=result.is_error,
             )
             if (
@@ -579,6 +593,7 @@ def run_agent_turn(
     compact_threshold: float = DEFAULT_COMPACT_THRESHOLD,
     keep_recent_ratio: float = DEFAULT_KEEP_RECENT_RATIO,
     on_tool_output: Callable[[ToolCall, str], None] | None = None,
+    vision: bool | None = None,
 ) -> Iterator[AgentEvent]:
     """Run LLM + tool-call iterations until completion or cancellation."""
     yield from _AgentTurnRunner(
@@ -599,4 +614,5 @@ def run_agent_turn(
         compact_threshold=compact_threshold,
         keep_recent_ratio=keep_recent_ratio,
         on_tool_output=on_tool_output,
+        vision=vision,
     ).run()

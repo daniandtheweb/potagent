@@ -11,8 +11,11 @@ import shutil
 import subprocess
 import sys
 import unicodedata
+import urllib.parse
 from collections.abc import Iterator
 from typing import TextIO
+
+from potagent.images import MAX_IMAGE_BYTES
 
 _ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _TOKEN_RE = re.compile(r"(\x1b\[[0-9;?]*[ -/]*[@-~])")
@@ -340,3 +343,76 @@ def copy_to_clipboard(
                 check=False,
                 timeout=1.0,
             )
+
+
+_CLIPBOARD_IMAGE_TYPES = ("image/png", "image/jpeg", "image/bmp", "image/gif")
+
+
+def _run_clipboard_tool(cmd: list[str]) -> bytes | None:
+    try:
+        done = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=2.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _read_copied_file(uri_list: bytes) -> bytes | None:
+    """The bytes of the first file in a text/uri-list clipboard entry."""
+    for line in uri_list.decode("utf-8", errors="replace").splitlines():
+        if not line.startswith("file://"):
+            continue
+        path = urllib.parse.unquote(urllib.parse.urlparse(line.strip()).path)
+        try:
+            # One byte over the limit is enough for the caller to see that
+            # the file is too large, without reading all of a huge one.
+            with open(path, "rb") as fh:
+                return fh.read(MAX_IMAGE_BYTES + 1)
+        except OSError:
+            return None
+    return None
+
+
+def _read_macos_clipboard_image() -> bytes | None:
+    # osascript prints the PNG as «data PNGf89504E47...»
+    out = _run_clipboard_tool(["osascript", "-e", "the clipboard as «class PNGf»"])
+    match = re.search(rb"PNGf([0-9A-Fa-f]+)", out or b"")
+    if match is None:
+        return None
+    try:
+        return bytes.fromhex(match.group(1).decode("ascii"))
+    except ValueError:
+        return None
+
+
+def read_clipboard_image() -> bytes | None:
+    """The image on the system clipboard as file bytes, or None without one.
+
+    A copied picture is read directly; a file copied in a file manager is
+    read from disk. The caller checks that the bytes are a usable image.
+    """
+    if sys.platform == "darwin":
+        return _read_macos_clipboard_image()
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+        list_cmd = ["wl-paste", "--list-types"]
+        read_cmd = ["wl-paste", "--type"]
+    elif shutil.which("xclip"):
+        list_cmd = ["xclip", "-selection", "clipboard", "-t", "TARGETS", "-o"]
+        read_cmd = ["xclip", "-selection", "clipboard", "-o", "-t"]
+    else:
+        return None
+
+    listed = _run_clipboard_tool(list_cmd)
+    types = (listed or b"").decode("utf-8", errors="replace").split()
+    for mime in _CLIPBOARD_IMAGE_TYPES:
+        if mime in types:
+            return _run_clipboard_tool([*read_cmd, mime])
+    if "text/uri-list" in types:
+        uri_list = _run_clipboard_tool([*read_cmd, "text/uri-list"])
+        return _read_copied_file(uri_list) if uri_list else None
+    return None

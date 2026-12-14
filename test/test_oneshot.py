@@ -17,6 +17,7 @@ from potagent.agent import (
     ToolCallStarted,
 )
 from potagent.config import Config
+from potagent.images import ImageAttachment
 from potagent.oneshot import SessionState, run_turn
 from potagent.providers.events import ReasoningDelta, TextDelta, UsageStats
 from potagent.providers.types import (
@@ -376,3 +377,38 @@ def test_run_turn_passes_read_only_registry(
     assert reg is not None
     assert reg.read_only is True  # type: ignore[attr-defined]
     assert "write_file" not in [t.name for t in reg.list_tools()]  # type: ignore[attr-defined]
+
+
+def test_run_turn_sends_images_after_the_prompt(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+    state.vision = True
+    seen_vision: list[object] = []
+    one = ImageAttachment.from_bytes("image/png", b"\x89PNG\r\n\x1a\n")
+    two = ImageAttachment.from_bytes("image/jpeg", b"\xff\xd8\xff")
+
+    def _fake_agent(*_args: object, **kwargs: object) -> object:
+        seen_vision.append(kwargs.get("vision"))
+        state.messages.append({"role": "assistant", "content": "Two pictures."})
+        yield AgentTurnDone(finish_reason="stop", steps=1)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "describe", [one, two]) is True
+    capsys.readouterr()
+
+    assert seen_vision == [True]
+    assert state.messages[0]["content"] == [
+        {"type": "text", "text": "describe\n[Image #1]"},
+        {"type": "image_url", "image_url": {"url": one.data_url}},
+        {"type": "text", "text": " [Image #2]"},
+        {"type": "image_url", "image_url": {"url": two.data_url}},
+    ]
+    assert state.tree is not None
+    assert state.tree.nodes[1].user_text == "describe\n[Image #1] [Image #2]"
+
+    # A later turn numbers its image after the ones already sent.
+    assert run_turn(state, "", [one]) is True
+    assert state.messages[2]["content"][0] == {"type": "text", "text": "[Image #3]"}

@@ -18,6 +18,7 @@ from potagent.compaction import (
     microcompact_messages,
     split_messages_for_compaction,
 )
+from potagent.images import IMAGE_TOKEN_ESTIMATE
 from potagent.providers.events import StreamDone, TextDelta
 from potagent.providers.types import LlamaAPIError, StreamCancel
 from potagent.tools.spec import TodoItem
@@ -384,3 +385,47 @@ def test_auto_compact_noop_when_nothing_older_to_compact() -> None:
     )
     assert again.compacted is False
     assert llm_called[0] == calls_after_first
+
+
+def _image_message(text: str, payload_chars: int = 400_000) -> dict[str, Any]:
+    url = "data:image/png;base64," + "A" * payload_chars
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": url}},
+        ],
+    }
+
+
+def test_image_is_estimated_flat_and_dropped_by_compaction() -> None:
+    msg = _image_message("what is [Image #1]")
+    # 400k chars of base64 would read as 100k tokens if counted as text.
+    assert estimate_message_tokens(msg) == IMAGE_TOKEN_ESTIMATE + 4 + 18 // 4
+
+    messages: list[dict[str, Any]] = [
+        msg,
+        {"role": "assistant", "content": "a cat"},
+        {"role": "user", "content": "q2"},
+    ]
+    rebuilt, changed = microcompact_messages(messages, keep_recent_tokens=2)
+    assert changed is True
+    assert rebuilt[0] == {"role": "user", "content": "what is [Image #1]"}
+    assert isinstance(messages[0]["content"], list)
+
+    seen_prompts: list[str] = []
+
+    class FakeClient:
+        def stream_chat(self, msgs: list[dict[str, Any]], **_kwargs: Any) -> Any:
+            seen_prompts.append(msgs[1]["content"])
+            yield TextDelta("## Goal & Constraints\nIdentify the picture.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+    _new_msgs, res = compact_messages(
+        FakeClient(),  # type: ignore[arg-type]
+        messages,
+        keep_recent_tokens=2,
+    )
+    assert res.compacted is True
+    assert "[USER]\nwhat is [Image #1]" in seen_prompts[0]
+    assert "base64" not in seen_prompts[0]

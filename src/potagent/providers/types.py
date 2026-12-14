@@ -128,3 +128,5 @@ class ModelProps:
     total_slots: int | None = None
     model_path: str = ""
     thinking_caps: ThinkingCaps = field(default_factory=ThinkingCaps)
+    # Whether the model takes images; None when the server does not say
+    vision: bool | None = None

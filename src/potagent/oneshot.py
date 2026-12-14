@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import sys
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -20,6 +21,7 @@ from potagent.agent import (
     run_agent_turn,
 )
 from potagent.config import Config
+from potagent.images import ImageAttachment, build_user_content, next_image_number
 from potagent.providers.events import (
     ReasoningDelta,
     TextDelta,
@@ -31,7 +33,7 @@ from potagent.providers.llamacpp.thinking import (
     merge_thinking_defaults,
     resolve_effective_preserve,
 )
-from potagent.providers.models import select_initial_model
+from potagent.providers.models import model_vision, select_initial_model
 from potagent.providers.types import (
     LlamaError,
     ModelInfo,
@@ -57,6 +59,8 @@ class SessionState:
     n_ctx: int | None
     messages: list[dict[str, Any]]
     thinking_caps: ThinkingCaps = field(default_factory=ThinkingCaps)
+    # Whether the active model takes images; None when the server does not say
+    vision: bool | None = None
     session: SessionRecorder | None = None
     tree: ConversationTree | None = None
 
@@ -88,12 +92,39 @@ def _format_usage_line(
     return f"[{' | '.join(parts)}]"
 
 
+def _attach_images(
+    messages: list[dict[str, Any]],
+    user_text: str,
+    images: Sequence[ImageAttachment],
+) -> tuple[str, str | list[dict[str, Any]]]:
+    """Add images to a prompt: (text to show, user message content).
+
+    The images follow the prompt on a line of their own, each behind its
+    "[Image #n]" label, numbered on from those already in the conversation.
+    """
+    first = next_image_number(messages)
+    numbered = dict(enumerate(images, start=first))
+    parts: list[str | int] = [f"{user_text}\n" if user_text and numbered else user_text]
+    for number in numbered:
+        if number != first:
+            parts.append(" ")
+        parts.append(number)
+    return build_user_content(parts, numbered)
+
+
 class _TurnRunner:
     """Executes one streaming user turn, formatting output and recording history."""
 
-    def __init__(self, state: SessionState, user_text: str) -> None:
+    def __init__(
+        self,
+        state: SessionState,
+        user_text: str,
+        images: Sequence[ImageAttachment] = (),
+    ) -> None:
         self.state = state
-        self.user_text = user_text
+        self.user_text, self.user_content = _attach_images(
+            state.messages, user_text, images
+        )
         self.turn_start = time.monotonic()
         self.msg_start_len = len(state.messages)
         self.is_tty = sys.stdout.isatty()
@@ -113,7 +144,7 @@ class _TurnRunner:
         )
         self.next_eid = self.cur_node.next_entry_id if self.cur_node is not None else 1
         self.entries_delta: list[ChatEntry] = [
-            ChatEntry(kind="user", text=user_text),
+            ChatEntry(kind="user", text=self.user_text),
             ChatEntry(kind="normal", text=""),
         ]
 
@@ -283,6 +314,7 @@ class _TurnRunner:
             self.state.thinking_caps = merge_thinking_defaults(
                 props.thinking_caps, model_info
             )
+            self.state.vision = model_vision(props, model_info)
         except LlamaError:
             pass
 
@@ -344,7 +376,7 @@ class _TurnRunner:
     def run(self) -> bool:
         """Execute the turn and return True unless interrupted or failed."""
         state = self.state
-        state.messages.append({"role": "user", "content": self.user_text})
+        state.messages.append({"role": "user", "content": self.user_content})
         registry = (
             build_default_registry(
                 state.config.workspace,
@@ -375,6 +407,7 @@ class _TurnRunner:
                 n_ctx=state.n_ctx,
                 auto_compact=state.config.auto_compact,
                 compact_threshold=state.config.compact_threshold,
+                vision=state.vision,
             ):
                 self._handle_event(event)
         except KeyboardInterrupt:
@@ -400,9 +433,13 @@ class _TurnRunner:
         return not self.interrupted
 
 
-def run_turn(state: SessionState, user_text: str) -> bool:
+def run_turn(
+    state: SessionState,
+    user_text: str,
+    images: Sequence[ImageAttachment] = (),
+) -> bool:
     """Send a user turn, run agent tool calls if any, and save history."""
-    return _TurnRunner(state, user_text).run()
+    return _TurnRunner(state, user_text, images).run()
 
 
 def connect_and_init(
@@ -418,6 +455,7 @@ def connect_and_init(
     props = fetch_model_props(client, server, active_model, models)
     n_ctx = props.n_ctx if props is not None else None
     thinking_caps = props.thinking_caps if props is not None else ThinkingCaps()
+    vision = props.vision if props is not None else None
     if initial_session is not None:
         tree = initial_session.tree
         cur = tree.get(tree.current_id) or tree.nodes[0]
@@ -450,6 +488,7 @@ def connect_and_init(
         n_ctx=n_ctx,
         messages=messages,
         thinking_caps=thinking_caps,
+        vision=vision,
         session=session,
         tree=tree,
     )

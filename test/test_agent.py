@@ -21,6 +21,7 @@ from potagent.agent import (
     run_agent_turn,
 )
 from potagent.compaction import COMPACTION_SUMMARY_HEADER
+from potagent.images import ImageAttachment
 from potagent.providers.events import (
     ReasoningDelta,
     StreamDone,
@@ -701,3 +702,78 @@ def test_implicit_system_prompt_requires_agents_content_in_chat_mode(
     explicit = [{"role": "system", "content": "custom"}]
     assert implicit_system_prompt(explicit, tmp_path, tools_enabled=True) is None
     assert implicit_system_prompt([], None, tools_enabled=True) is None
+
+
+def test_images_reach_only_a_model_with_vision() -> None:
+    image_part = {
+        "type": "image_url",
+        "image_url": {"url": "data:image/png;base64,AAAA"},
+    }
+    content = [{"type": "text", "text": "what is [Image #1]"}, image_part]
+    seen_wires: list[list[dict[str, Any]]] = []
+
+    class FakeClient:
+        def stream_chat(self, messages: list[dict[str, Any]], **_kwargs: Any) -> Any:
+            seen_wires.append(messages)
+            yield TextDelta("ok")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+    for vision in (False, True, None):
+        msgs: list[dict[str, Any]] = [{"role": "user", "content": list(content)}]
+        list(run_agent_turn(FakeClient(), msgs, vision=vision))  # type: ignore[arg-type]
+        # The history keeps the image whatever the model can do.
+        assert msgs[0]["content"] == content
+
+    assert seen_wires[0] == [{"role": "user", "content": "what is [Image #1]"}]
+    assert seen_wires[1][0]["content"] == content
+    assert seen_wires[2][0]["content"] == content
+
+
+def test_image_read_by_a_tool_is_shown_only_to_a_vision_model(tmp_path: Path) -> None:
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 16
+    (tmp_path / "plot.png").write_bytes(png)
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self.step = 0
+
+        def stream_chat(self, _messages: list[dict[str, Any]], **_kwargs: Any) -> Any:
+            self.step += 1
+            if self.step == 1:
+                yield ToolCallDelta(
+                    index=0,
+                    id="c1",
+                    name="read_file",
+                    arguments_delta='{"path": "plot.png"}',
+                )
+                yield StreamDone(finish_reason="tool_calls", usage=None)
+                return
+            yield TextDelta("A plot.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+    def run(vision: bool | None) -> tuple[Any, str]:
+        msgs: list[dict[str, Any]] = [{"role": "user", "content": "open plot.png"}]
+        events = list(
+            run_agent_turn(
+                FakeClient(),  # type: ignore[arg-type]
+                msgs,
+                registry=build_default_registry(tmp_path),
+                workspace=tmp_path,
+                vision=vision,
+            )
+        )
+        finished = next(e for e in events if isinstance(e, ToolCallFinished))
+        assert msgs[2]["role"] == "tool"
+        return msgs[2]["content"], finished.output
+
+    label = "[image plot.png: image/png, 1 KB]"
+    url = ImageAttachment.from_bytes("image/png", png).data_url
+    shown = [
+        {"type": "text", "text": label},
+        {"type": "image_url", "image_url": {"url": url}},
+    ]
+    assert run(True) == (shown, label)
+    assert run(None) == (shown, label)
+
+    hidden = f"{label}\n[not shown: this model has no vision support]"
+    assert run(False) == (hidden, hidden)

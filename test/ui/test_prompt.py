@@ -5,8 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 from potagent.ui.ansi import (
+    CYAN,
     GREEN,
     RED,
+    RESET,
     YELLOW,
     display_width,
     strip_ansi,
@@ -14,9 +16,12 @@ from potagent.ui.ansi import (
 from potagent.ui.prompt import (
     PromptBuffer,
     PromptFooter,
+    expand_image_chips,
     format_workspace_status,
+    image_chip,
     render_context_bar,
     render_prompt_block,
+    split_image_chips,
 )
 
 
@@ -240,3 +245,55 @@ def test_prompt_counts_selector_widened_emoji_as_two_cells() -> None:
     buf.insert(" " + "\U0001f5c2\ufe0f" * 6)
     rows, _r, _c = buf.wrap_lines(8)
     assert all(display_width(row) <= 8 for row in rows)
+
+
+def test_image_chip_is_one_object_in_the_prompt() -> None:
+    buf = PromptBuffer()
+    buf.insert("see ")
+    buf.insert_image(1)
+    buf.insert(" now")
+    assert expand_image_chips(buf.text) == "see [Image #1] now"
+    assert split_image_chips(buf.text) == ["see ", 1, " now"]
+    assert len(buf.text) == len("see  now") + 1
+
+    # The cursor steps over the chip and Backspace removes it whole.
+    rows, _row, col = buf.wrap_lines(40)
+    assert expand_image_chips(rows[0]) == "see [Image #1] now"
+    assert col == len("see [Image #1] now")
+    for _ in range(4):
+        buf.move_left()
+    assert buf.wrap_lines(40)[2] == len("see [Image #1]")
+    buf.move_left()
+    assert buf.wrap_lines(40)[2] == len("see ")
+    buf.move_right()
+    buf.backspace()
+    assert buf.text == "see  now"
+
+    # A chip is as wide as its label and never split across rows.
+    wide = PromptBuffer()
+    wide.insert("abc ")
+    wide.insert_image(12)
+    rows, c_row, c_col = wide.wrap_lines(12)
+    assert [expand_image_chips(r) for r in rows] == ["abc ", "[Image #12]"]
+    assert (c_row, c_col) == (1, 11)
+
+    # Typed or pasted text cannot forge a chip; a typed label stays text.
+    forged = PromptBuffer()
+    forged.insert(f"x{image_chip(3)}y [Image #3]")
+    assert forged.text == "xy [Image #3]"
+    assert split_image_chips(forged.text) == ["xy [Image #3]"]
+
+
+def test_prompt_block_draws_image_chip_as_label() -> None:
+    buf = PromptBuffer()
+    buf.insert_image(2)
+    buf.insert(" what is this?")
+    lines, _row, col = render_prompt_block(buf, width=60, use_color=False)
+    assert any("[Image #2] what is this?" in line for line in lines)
+    assert col == 3 + len("[Image #2] what is this?")
+    assert all(display_width(line) <= 60 for line in lines)
+
+    colored, _row, _col = render_prompt_block(buf, width=60, use_color=True)
+    row = next(line for line in colored if "[Image #2]" in line)
+    assert f"{CYAN}[Image #2]{RESET}" in row
+    assert display_width(row) == 60

@@ -199,7 +199,9 @@ def test_main_disable_flag_overrides(
 
     captured: list[object] = []
 
-    def _fake_prompt(cfg: object, prompt: str, loaded_session: object) -> int:
+    def _fake_prompt(
+        cfg: object, prompt: str, loaded_session: object, image_paths: object = ()
+    ) -> int:
         captured.append((cfg, prompt, loaded_session))
         return 0
 
@@ -325,3 +327,22 @@ def test_main_tui_non_tty_returns_clean_error(
         rc = main(["--url", url, "-d", str(ws), "-m", "model-a"])
     assert rc == 1
     assert "Interactive TUI requires a TTY" in capsys.readouterr().err
+
+
+def test_main_image_flag_validation(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    home = Path(str(tmp_path)) / "pota_home"
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+    monkeypatch.setenv("POTAGENT_HOME", str(home))
+
+    with pytest.raises(SystemExit):
+        main(["-d", str(ws), "-i", "shot.png"])
+    assert "-i/--image requires -p/--prompt" in capsys.readouterr().err
+
+    # A bad image fails before the server is contacted.
+    assert main(["-d", str(ws), "-p", "hi", "-i", str(ws / "missing.png")]) == 1
+    assert "Image not found" in capsys.readouterr().err

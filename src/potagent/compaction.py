@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from potagent.images import IMAGE_TOKEN_ESTIMATE, message_image_count, message_text
 from potagent.providers.events import StreamDone, TextDelta
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import LlamaAPIError, StreamCancel
@@ -74,12 +75,9 @@ class CompactionResult:
 
 def estimate_message_tokens(msg: Mapping[str, Any]) -> int:
     """Estimate token count for a single OpenAI-format chat message."""
-    chars = 0
-    content = msg.get("content")
-    if isinstance(content, str):
-        chars += len(content)
-    elif content is not None:
-        chars += len(json.dumps(content, ensure_ascii=False))
+    # An image counts as a flat number of tokens: the length of its base64
+    # text says nothing about what it costs the model.
+    chars = len(message_text(msg))
 
     reasoning = msg.get("reasoning_content")
     if isinstance(reasoning, str):
@@ -89,7 +87,7 @@ def estimate_message_tokens(msg: Mapping[str, Any]) -> int:
     if tool_calls is not None:
         chars += len(json.dumps(tool_calls, ensure_ascii=False))
 
-    return chars // 4 + 4
+    return chars // 4 + 4 + message_image_count(msg) * IMAGE_TOKEN_ESTIMATE
 
 
 def estimate_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
@@ -170,7 +168,7 @@ def microcompact_messages(
     *,
     keep_recent_tokens: int,
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Shrink bulky older tool outputs and strip older reasoning without an LLM call."""
+    """Shrink older tool outputs, reasoning and images without an LLM call."""
     system_msgs, older_msgs, recent_msgs = split_messages_for_compaction(
         messages, keep_recent_tokens=keep_recent_tokens
     )
@@ -182,6 +180,9 @@ def microcompact_messages(
     for msg in compacted_older:
         if "reasoning_content" in msg:
             msg.pop("reasoning_content", None)
+            changed = True
+        if message_image_count(msg):
+            msg["content"] = message_text(msg)
             changed = True
         if msg.get("role") == "tool":
             content = msg.get("content")
@@ -222,14 +223,7 @@ def _format_transcript(
     parts: list[str] = ["### Conversation Transcript to Compact"]
     for msg in older_msgs:
         role = str(msg.get("role") or "unknown")
-        content = msg.get("content")
-        text = (
-            content
-            if isinstance(content, str)
-            else json.dumps(content, ensure_ascii=False)
-            if content is not None
-            else ""
-        )
+        text = message_text(msg)
         if role == "user":
             parts.append(f"[USER]\n{text}")
         elif role == "assistant":

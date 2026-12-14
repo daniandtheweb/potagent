@@ -11,6 +11,7 @@ A minimal, zero-runtime-dependency LLM agent harness built for [llama.cpp](https
 - **Thinking modes** — reasoning toggle, per-model effort levels, history preservation, and collapsible thinking panels
 - **Built-in agent tools** — workspace file ops, search, shell execution, live todo checklist, and API-key-free web search & fetch
 - **Conversation tree & sessions** — auto-saved append-only JSONL sessions with branching, rewinding (`/tree`), and resume
+- **Image input** — drag an image file into the prompt or press `Ctrl+V` to paste one from the clipboard; it appears as an `[Image #n]` chip and is sent to vision models (PNG, JPEG, GIF, BMP)
 - **Context management** — auto-compaction near `n_ctx`, live context usage meter, and `/context` inspection
 
 ## Requirements
@@ -51,16 +52,19 @@ potagent --resume [session-id]
 # List available models / run a single non-interactive prompt
 potagent --models
 potagent -p "Inspect pyproject.toml and summarize the project."
+
+# Attach images to a one-shot prompt (vision model required)
+potagent -p "What is in this screenshot?" -i shot.png
 ```
 
 Run `potagent --help` for all CLI flags (`--api-key`, `-d/--dir`, `--no-tools`, `--read-only`, `--no-web`, `--no-auto-compact`, `--no-reasoning`).
 
-Inside the TUI, type `/help` for slash commands (`/model`, `/thinking`, `/tree`, `/resume`, `/tools`, `/readonly`, `/compact`, `/context`, `/todo`, `/config`, `/props`, `/clear`, `/exit`). Keybindings: `Enter` send, `Ctrl+J` newline, `Tab` complete, `Esc` interrupt, `Ctrl+L` new session, `Ctrl+C` ×2 / `Ctrl+D` quit, `PgUp`/`PgDn` scroll.
+Inside the TUI, type `/help` for slash commands (`/model`, `/thinking`, `/tree`, `/resume`, `/tools`, `/readonly`, `/compact`, `/context`, `/todo`, `/config`, `/props`, `/clear`, `/exit`). Keybindings: `Enter` send, `Ctrl+J` newline, `Ctrl+V` paste clipboard image, `Tab` complete, `Esc` interrupt, `Ctrl+L` new session, `Ctrl+C` ×2 / `Ctrl+D` quit, `PgUp`/`PgDn` scroll.
 
 ## Tools
 
 - **Navigation & search:** `list_dir`, `glob`, `grep` (`ripgrep` fast path with pure-Python fallback)
-- **Files:** `read_file`, `write_file`, `edit_file` (binary guard, CRLF-preserving edits with unified diffs)
+- **Files:** `read_file`, `write_file`, `edit_file` (binary guard, CRLF-preserving edits with unified diffs; `read_file` also shows PNG, JPEG, GIF and BMP images to vision models)
 - **Shell:** `run_shell` (interruptible via `Esc`/timeout, tail-truncated live output)
 - **Tasks & web:** `todo_write`, `web_search` (DuckDuckGo HTML), `web_fetch` (HTML-to-Markdown with pagination)
 
@@ -88,7 +92,17 @@ On first run, Potagent creates starter `config.toml` and `AGENTS.md` files (with
 - **Orchestrator mode** — paired planner/executor models (or high → low effort handoffs) from `/model`
 - **Subagents** — context-isolated `research` and `worker` subagents with parallel execution
 - **Python extensions & `/reload`** — hook/tool plugins with live hot-reload
-- **Safety & multimodal** — interactive tool confirmation and image input for vision models
+- **Safety** — interactive tool confirmation
+
+## Contributors
+
+Thank you to all the contributors!
+
+[![Contributors](https://contrib.rocks/image?repo=daniandtheweb/potagent)](https://github.com/daniandtheweb/potagent/graphs/contributors)
+
+## Star History
+
+[![Star History Chart](https://api.star-history.com/svg?repos=daniandtheweb/potagent&type=Date)](https://star-history.com/#daniandtheweb/potagent&Date)
 
 ## License
 

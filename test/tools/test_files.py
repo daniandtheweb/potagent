@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from potagent.images import ImageAttachment
 from potagent.tools.common import READ_MAX_LINES
 from potagent.tools.registry import build_default_registry
 
@@ -75,10 +76,19 @@ def test_read_file_binary_guard_and_line_continuation(tmp_path: Path) -> None:
     ws.mkdir()
     reg = build_default_registry(ws)
 
-    (ws / "bin.dat").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x01\x02\x03")
+    (ws / "bin.dat").write_bytes(b"\x7fELF\x02\x01\x01\x00\x00\x01\x02\x03")
     bin_res = reg.execute("read_file", '{"path": "bin.dat"}')
     assert bin_res.is_error
     assert "binary" in bin_res.output.lower()
+    assert bin_res.images == ()
+
+    # An image is returned for the model to look at, whatever its name.
+    png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 2000
+    (ws / "shot.dat").write_bytes(png)
+    img_res = reg.execute("read_file", '{"path": "shot.dat", "start_line": 5}')
+    assert not img_res.is_error
+    assert img_res.output == "[image shot.dat: image/png, 1 KB]"
+    assert img_res.images == (ImageAttachment.from_bytes("image/png", png),)
 
     total = READ_MAX_LINES + 25
     many = "\n".join(f"line {i}" for i in range(1, total + 1)) + "\n"
