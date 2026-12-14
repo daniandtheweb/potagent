@@ -162,6 +162,7 @@ def _apply_compaction_result(
             auto_compact=tui.config.auto_compact,
             compact_threshold=tui.config.compact_threshold,
             implicit_system_prompt=tui._implicit_system_prompt(),
+            tool_schemas=tui._active_tool_schemas(),
         )
         tui._append_context(
             title=(
@@ -477,6 +478,7 @@ class _StreamTurnRunner:
                 auto_compact=tui.config.auto_compact,
                 compact_threshold=tui.config.compact_threshold,
                 implicit_system_prompt=tui._implicit_system_prompt(),
+                tool_schemas=tui._active_tool_schemas(),
             )
             tui._append_context(
                 title=(
@@ -573,6 +575,7 @@ class _StreamTurnRunner:
                 cancel=self._cancel,
                 agents_file=tui.config.agents_file,
                 project_agents_file=tui.config.project_agents_file,
+                project_claude_file=tui.config.project_claude_file,
                 extra_body=build_thinking_extra_body(
                     tui.config, caps=tui.thinking_caps
                 ),

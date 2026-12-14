@@ -86,8 +86,7 @@ def make_read_file_tool(root: Path) -> ToolSpec:
         description=(
             "Read line-numbered UTF-8 file contents (rejects binaries; caps "
             "long outputs with a continuation start_line hint), or view a "
-            "PNG, JPEG, GIF or BMP image. Prefer this over run_shell with "
-            "cat/head/tail."
+            "PNG, JPEG, GIF or BMP image."
         ),
         parameters={
             "type": "object",

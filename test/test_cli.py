@@ -36,9 +36,11 @@ def test_cli_models_and_one_shot_prompt(
         assert "llama-server (router)" in out
         assert "model-a" in out
         assert "ggml-org/gemma-3-4b-it-GGUF:Q4_K_M" in out
-        # Normal startup creates config.toml.bak and refreshes AGENTS.md.bak.
+        # Normal startup creates config.toml.bak; AGENTS.md.bak is no longer
+        # refreshed, and the one-shot prompt-v2 migration marker is written.
         assert bak_cfg.is_file()
-        assert "Potagent Agent Instructions" in bak_agents.read_text(encoding="utf-8")
+        assert bak_agents.read_text(encoding="utf-8") == "tampered"
+        assert (home / "config" / ".migrated-prompt-v2").is_file()
 
         rc = main(
             [

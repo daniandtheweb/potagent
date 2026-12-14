@@ -11,10 +11,11 @@ from typing import Any
 from potagent.compaction import (
     DEFAULT_COMPACT_THRESHOLD,
     DEFAULT_KEEP_RECENT_RATIO,
+    estimate_messages_tokens,
+    estimate_tools_tokens,
     is_context_overflow_error,
     maybe_auto_compact,
 )
-from potagent.config import DEFAULT_AGENTS_MD
 from potagent.images import build_tool_content, without_images
 from potagent.providers.events import (
     ReasoningDelta,
@@ -117,7 +118,8 @@ AgentEvent = (
 )
 
 
-def _read_agents_md(path: Path | None) -> str | None:
+def read_instructions_file(path: Path | None) -> str | None:
+    """Stripped text of an instructions file, or None if missing or empty."""
     if path is None or not path.is_file():
         return None
     try:
@@ -127,31 +129,96 @@ def _read_agents_md(path: Path | None) -> str | None:
     return content or None
 
 
+BUILTIN_PROMPT = """\
+# Potagent
+
+You are an LLM running in Potagent, a coding agent harness.
+
+Help users accomplish their goals.
+
+- Be concise in your responses.
+- Show file paths clearly.
+- Investigate unfamiliar files before overwriting them.
+- Cite only what you directly observed.
+"""
+
+
+def _same_file(a: Path | None, b: Path | None) -> bool:
+    """True when two optional paths resolve to the same existing file."""
+    if a is None or b is None:
+        return False
+    try:
+        return a.resolve() == b.resolve()
+    except OSError:
+        return False
+
+
+def resolve_project_instructions(
+    project_agents_file: Path | None,
+    project_claude_file: Path | None,
+    *,
+    agents_file: Path | None = None,
+) -> tuple[Path, str] | None:
+    """Workspace instruction file: AGENTS.md wins, CLAUDE.md is the fallback.
+
+    A candidate that is the user-level agents_file (the workspace is the
+    config directory) is skipped, as it is already loaded as user instructions.
+    """
+    for path in (project_agents_file, project_claude_file):
+        if path is None or _same_file(path, agents_file):
+            continue
+        text = read_instructions_file(path)
+        if text is not None:
+            return path, text
+    return None
+
+
+def _compose_system_prompt(
+    workspace: Path,
+    *,
+    registry: ToolRegistry | None,
+    user_txt: str | None,
+    project: tuple[Path, str] | None,
+) -> str:
+    """Assemble built-in prompt, tool guidance, and user/project instructions."""
+    parts = [
+        BUILTIN_PROMPT.strip(),
+        f"Active workspace directory: {workspace.resolve()}",
+    ]
+
+    if registry is not None:
+        guidelines = registry.guidelines()
+        if guidelines:
+            bullets = "\n".join(f"- {g}" for g in guidelines)
+            parts.append(f"# Tool Usage\n{bullets}")
+
+    if user_txt:
+        parts.append(f"# User Instructions\n{user_txt}")
+
+    if project is not None:
+        proj_path, proj_txt = project
+        parts.append(f"# Project Instructions ({proj_path.name})\n{proj_txt}")
+
+    return "\n\n".join(parts)
+
+
 def default_system_prompt(
     workspace: Path,
     *,
+    registry: ToolRegistry | None = None,
     agents_file: Path | None = None,
     project_agents_file: Path | None = None,
+    project_claude_file: Path | None = None,
 ) -> str:
-    """Compose AGENTS.md (or fallback), workspace path, and project AGENTS.md."""
-    base = _read_agents_md(agents_file) or DEFAULT_AGENTS_MD.strip()
-    parts = [base, f"Active workspace directory: {workspace.resolve()}"]
-
-    if project_agents_file is not None:
-        same_file = False
-        if agents_file is not None:
-            try:
-                same_file = agents_file.resolve() == project_agents_file.resolve()
-            except OSError:
-                same_file = False
-        if not same_file:
-            proj_txt = _read_agents_md(project_agents_file)
-            if proj_txt:
-                parts.append(
-                    f"## Project Instructions ({project_agents_file.name})\n{proj_txt}"
-                )
-
-    return "\n\n".join(parts)
+    """Compose the built-in prompt, tool guidance, and user/project instructions."""
+    return _compose_system_prompt(
+        workspace,
+        registry=registry,
+        user_txt=read_instructions_file(agents_file),
+        project=resolve_project_instructions(
+            project_agents_file, project_claude_file, agents_file=agents_file
+        ),
+    )
 
 
 def implicit_system_prompt(
@@ -159,25 +226,31 @@ def implicit_system_prompt(
     workspace: Path | None,
     *,
     tools_enabled: bool,
+    registry: ToolRegistry | None = None,
     agents_file: Path | None = None,
     project_agents_file: Path | None = None,
+    project_claude_file: Path | None = None,
 ) -> str | None:
     """Return the system prompt prepended to a request, or None if none is.
 
     This is the single rule shared by the agent loop and the /context view:
     nothing is added when the history already has a system message, and in
-    chat-only mode a prompt is added only if an AGENTS.md has actual content.
+    chat-only mode a prompt is added only when an instructions file has
+    actual content.
     """
     if workspace is None or any(m.get("role") == "system" for m in messages):
         return None
-    if not tools_enabled and not (
-        _read_agents_md(agents_file) or _read_agents_md(project_agents_file)
-    ):
+    user_txt = read_instructions_file(agents_file)
+    project = resolve_project_instructions(
+        project_agents_file, project_claude_file, agents_file=agents_file
+    )
+    if not tools_enabled and user_txt is None and project is None:
         return None
-    return default_system_prompt(
+    return _compose_system_prompt(
         workspace,
-        agents_file=agents_file,
-        project_agents_file=project_agents_file,
+        registry=registry if tools_enabled else None,
+        user_txt=user_txt,
+        project=project,
     )
 
 
@@ -281,6 +354,7 @@ class _AgentTurnRunner:
         cancel: StreamCancel | None = None,
         agents_file: Path | None = None,
         project_agents_file: Path | None = None,
+        project_claude_file: Path | None = None,
         extra_body: dict[str, Any] | None = None,
         preserve_thinking: bool = False,
         n_ctx: int | None = None,
@@ -300,6 +374,7 @@ class _AgentTurnRunner:
         self.cancel = cancel
         self.agents_file = agents_file
         self.project_agents_file = project_agents_file
+        self.project_claude_file = project_claude_file
         self.extra_body = extra_body
         self.preserve_thinking = preserve_thinking
         self.n_ctx = n_ctx
@@ -311,6 +386,10 @@ class _AgentTurnRunner:
 
         self._tool_schemas = registry.schemas() if registry is not None else []
         self._sys_prefix = self._build_system_prefix()
+        # Same parts /context adds on top of messages: system prompt + tool defs.
+        self._overhead_tokens = estimate_messages_tokens(
+            self._sys_prefix
+        ) + estimate_tools_tokens(self._tool_schemas)
         self._last_usage: UsageStats | None = None
         self._last_prompt_tokens = 0
         self._step_streamed_any = False
@@ -320,8 +399,10 @@ class _AgentTurnRunner:
             self.messages,
             self.workspace,
             tools_enabled=bool(self._tool_schemas),
+            registry=self.registry,
             agents_file=self.agents_file,
             project_agents_file=self.project_agents_file,
+            project_claude_file=self.project_claude_file,
         )
         return [{"role": "system", "content": content}] if content else []
 
@@ -363,6 +444,7 @@ class _AgentTurnRunner:
             self.messages,
             n_ctx=self.n_ctx,
             current_tokens=self._last_prompt_tokens,
+            overhead_tokens=self._overhead_tokens,
             threshold=self.compact_threshold,
             keep_recent_ratio=self.keep_recent_ratio,
             model=self.model,
@@ -586,6 +668,7 @@ def run_agent_turn(
     cancel: StreamCancel | None = None,
     agents_file: Path | None = None,
     project_agents_file: Path | None = None,
+    project_claude_file: Path | None = None,
     extra_body: dict[str, Any] | None = None,
     preserve_thinking: bool = False,
     n_ctx: int | None = None,
@@ -607,6 +690,7 @@ def run_agent_turn(
         cancel=cancel,
         agents_file=agents_file,
         project_agents_file=project_agents_file,
+        project_claude_file=project_claude_file,
         extra_body=extra_body,
         preserve_thinking=preserve_thinking,
         n_ctx=n_ctx,

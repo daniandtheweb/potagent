@@ -7,7 +7,6 @@ from pathlib import Path
 import pytest
 
 from potagent.config import (
-    DEFAULT_AGENTS_MD,
     DEFAULT_CONFIG_TOML,
     Config,
     ensure_config_files,
@@ -68,22 +67,20 @@ def test_ensure_config_files_seeds_and_refreshes_backups(tmp_path: Path) -> None
 
     ensure_config_files(paths)
     assert paths.config_file.read_text(encoding="utf-8") == DEFAULT_CONFIG_TOML
-    assert paths.agents_file.read_text(encoding="utf-8") == DEFAULT_AGENTS_MD
     assert paths.config_backup_file.read_text(encoding="utf-8") == DEFAULT_CONFIG_TOML
-    assert paths.agents_backup_file.read_text(encoding="utf-8") == DEFAULT_AGENTS_MD
+    # AGENTS.md is no longer seeded: config-level instructions are optional.
+    assert not paths.agents_file.exists()
+    assert not paths.agents_backup_file.exists()
 
     paths.config_file.write_text('[server]\nmodel = "custom"\n', encoding="utf-8")
-    paths.agents_file.write_text("Custom instructions\n", encoding="utf-8")
     paths.config_backup_file.unlink()
-    paths.agents_backup_file.write_text("corrupted", encoding="utf-8")
 
     ensure_config_files(paths)
     assert paths.config_file.read_text(encoding="utf-8") == (
         '[server]\nmodel = "custom"\n'
     )
-    assert paths.agents_file.read_text(encoding="utf-8") == "Custom instructions\n"
     assert paths.config_backup_file.read_text(encoding="utf-8") == DEFAULT_CONFIG_TOML
-    assert paths.agents_backup_file.read_text(encoding="utf-8") == DEFAULT_AGENTS_MD
+    assert not paths.agents_file.exists()
 
 
 def test_nested_sections_thinking_and_ui_config(tmp_path: Path) -> None:

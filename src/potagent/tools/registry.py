@@ -49,6 +49,17 @@ class ToolRegistry:
             if not self.read_only or spec.risk == "read"
         ]
 
+    def guidelines(self) -> list[str]:
+        """Deduplicated selection rules from active tools, in registration order."""
+        seen: set[str] = set()
+        out: list[str] = []
+        for spec in self.list_tools():
+            for guideline in spec.guidelines:
+                if guideline not in seen:
+                    seen.add(guideline)
+                    out.append(guideline)
+        return out
+
     def schemas(self) -> list[dict[str, Any]]:
         """Export OpenAI/llama.cpp function tool definitions."""
         return [

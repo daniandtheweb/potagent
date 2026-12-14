@@ -11,6 +11,7 @@ from typing import Any
 from potagent import __version__
 from potagent.config import Config, ensure_config_files, load_config
 from potagent.images import load_image_file
+from potagent.migration import run_migrations
 from potagent.paths import AppPaths, resolve_paths
 from potagent.providers.llamacpp.client import LlamaClient, fetch_model_props
 from potagent.providers.models import format_models_table, select_tui_model
@@ -137,6 +138,10 @@ def _load_cli_config(args: argparse.Namespace) -> tuple[AppPaths, Config] | None
             return None
 
     paths = resolve_paths(workspace=workspace)
+    try:
+        run_migrations(paths)
+    except OSError as exc:
+        print(f"Warning: could not run config migrations: {exc}", file=sys.stderr)
     try:
         ensure_config_files(paths)
     except OSError as exc:

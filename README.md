@@ -74,7 +74,7 @@ Toggle tools interactively with `/tools on|off`, switch to read-only inspection 
 
 ## Configuration & Sessions
 
-On first run, Potagent creates starter `config.toml` and `AGENTS.md` files (with refreshed `.bak` references) in your OS config directory and auto-saves sessions as append-only JSONL files in your data directory:
+On first run, Potagent creates a starter `config.toml` (with a refreshed `.bak` reference) in your OS config directory and auto-saves sessions as append-only JSONL files in your data directory:
 
 | Platform | Config | Sessions |
 | --- | --- | --- |
@@ -83,7 +83,8 @@ On first run, Potagent creates starter `config.toml` and `AGENTS.md` files (with
 | Windows *(WIP)* | `%APPDATA%\potagent\` | `%LOCALAPPDATA%\potagent\data\sessions\` |
 | Portable | `$POTAGENT_HOME/config/` | `$POTAGENT_HOME/data/sessions/` |
 
-- **Workspace overrides:** optional `<workspace>/.potagent.toml` and `<workspace>/AGENTS.md`.
+- **Workspace overrides:** optional `<workspace>/.potagent.toml`, plus `<workspace>/AGENTS.md` (or `CLAUDE.md` as a fallback) loaded as project instructions.
+- **System prompt:** the built-in instructions, dynamic tool-usage rules from the active tools, an optional config-level `AGENTS.md` (user instructions), and an optional workspace `AGENTS.md`/`CLAUDE.md` (project instructions) — each section omitted when empty.
 - **Environment variables:** `POTAGENT_URL` (or `LLAMA_SERVER_URL`), `POTAGENT_MODEL`, `POTAGENT_API_KEY`, `POTAGENT_SYSTEM_PROMPT`, `POTAGENT_AUTO_COMPACT`, `POTAGENT_COMPACT_THRESHOLD`, `POTAGENT_THINKING`, `POTAGENT_THINKING_EFFORT`, `POTAGENT_PRESERVE_THINKING`, `POTAGENT_WEB`, `POTAGENT_READ_ONLY`, `POTAGENT_HOME`.
 - **Resuming:** on exit, Potagent prints `pota --resume <session-uuid>`. Use `/tree` to browse branches, rewind, or fork.
 

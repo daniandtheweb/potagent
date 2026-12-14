@@ -26,8 +26,8 @@ def make_write_file_tool(root: Path) -> ToolSpec:
     return ToolSpec(
         name="write_file",
         description=(
-            "Create or overwrite a UTF-8 file inside the workspace (creates "
-            "parent directories). Prefer edit_file for surgical changes."
+            "Create or overwrite a UTF-8 file inside the workspace "
+            "(creates parent directories)."
         ),
         parameters={
             "type": "object",
@@ -42,5 +42,6 @@ def make_write_file_tool(root: Path) -> ToolSpec:
             "additionalProperties": False,
         },
         handler=lambda args: _run_write_file(root, args),
+        guidelines=("Prefer edit_file for targeted changes to existing files.",),
         risk="write",
     )

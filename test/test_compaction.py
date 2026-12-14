@@ -11,6 +11,8 @@ from potagent.compaction import (
     compact_messages,
     estimate_message_tokens,
     estimate_messages_tokens,
+    estimate_tool_tokens,
+    estimate_tools_tokens,
     extract_compaction_summary,
     is_compaction_summary_message,
     is_context_overflow_error,
@@ -36,6 +38,13 @@ def test_token_estimation_and_overflow_detection() -> None:
     est = estimate_message_tokens(msg)
     assert est > 15
     assert estimate_messages_tokens([msg, {"role": "user", "content": "hi"}]) > est
+    tool_a = {"type": "function", "function": {"name": "a", "description": "Read"}}
+    tool_b = {"type": "function", "function": {"name": "b", "description": "Write"}}
+    assert estimate_tools_tokens(None) == 0
+    assert estimate_tools_tokens([]) == 0
+    assert estimate_tools_tokens([tool_a, tool_b]) == (
+        estimate_tool_tokens(tool_a) + estimate_tool_tokens(tool_b)
+    )
 
     assert is_context_overflow_error(
         LlamaAPIError(
@@ -272,6 +281,51 @@ def test_maybe_auto_compact_micro_then_full() -> None:
     assert res_full.stage == "full"
     assert llm_called[0] == 1
     assert COMPACTION_SUMMARY_HEADER in micro_msgs[0]["content"]
+
+
+def test_maybe_auto_compact_counts_overhead_tokens() -> None:
+    class FakeClient:
+        def stream_chat(self, _msgs: list[dict[str, Any]], **_kwargs: Any) -> Any:
+            raise AssertionError("microcompaction should suffice")
+
+    def make_msgs() -> list[dict[str, Any]]:
+        tc = {
+            "id": "c1",
+            "type": "function",
+            "function": {"name": "read_file", "arguments": "{}"},
+        }
+        return [
+            {"role": "user", "content": "read big file"},
+            {"role": "assistant", "content": "", "tool_calls": [tc]},
+            {
+                "role": "tool",
+                "tool_call_id": "c1",
+                "name": "read_file",
+                "content": "z" * 4000,
+            },
+            {"role": "user", "content": "ok next"},
+        ]
+
+    # Messages alone (~1k tok) sit below 80% of 4k: nothing happens.
+    res_msgs_only = maybe_auto_compact(
+        FakeClient(),  # type: ignore[arg-type]
+        make_msgs(),
+        n_ctx=4000,
+        keep_recent_ratio=0.05,
+    )
+    assert res_msgs_only.stage == "none"
+
+    # System prompt + tool defs push the same request over the threshold.
+    res = maybe_auto_compact(
+        FakeClient(),  # type: ignore[arg-type]
+        make_msgs(),
+        n_ctx=4000,
+        overhead_tokens=2400,
+        keep_recent_ratio=0.05,
+    )
+    assert res.stage == "micro"
+    assert res.tokens_before == res_msgs_only.tokens_before + 2400
+    assert res.tokens_after >= 2400
 
 
 def test_summary_detection_and_extraction() -> None:

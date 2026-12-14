@@ -70,9 +70,7 @@ def make_todo_write_tool(
         name="todo_write",
         description=(
             "Create or update the live task todo checklist displayed to the "
-            "user above the prompt. For multi-step tasks, define the steps, "
-            "keep the active step marked in_progress, and mark steps done as "
-            "you complete them."
+            "user above the prompt."
         ),
         parameters={
             "type": "object",
@@ -102,4 +100,9 @@ def make_todo_write_tool(
             "additionalProperties": False,
         },
         handler=lambda args: _run_todo_write(set_todos, args),
+        guidelines=(
+            "Use todo_write for multi-step tasks to track a live checklist, "
+            "keeping the active step marked in_progress and marking completed "
+            "steps done as you work.",
+        ),
     )

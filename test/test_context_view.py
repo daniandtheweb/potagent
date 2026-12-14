@@ -105,3 +105,73 @@ def test_context_view_overview_full_summary_and_indices() -> None:
         format_context_view(compacted_msgs, message_index=0)
     with pytest.raises(IndexError):
         format_context_view(compacted_msgs, message_index=99)
+
+
+def test_context_view_includes_tools_at_top_before_system_prompt() -> None:
+    tool_schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": "read_file",
+                "description": "Read a file from the workspace.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "grep",
+                "description": "Search file contents.",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+    ]
+    msgs = [{"role": "user", "content": "Hi"}]
+
+    overview_no_tools = format_context_view(
+        msgs,
+        mode="overview",
+        implicit_system_prompt="You are Potagent.",
+        tool_schemas=[],
+    )
+    assert "tool defs" not in overview_no_tools
+    assert "── Tool Definitions" not in overview_no_tools
+
+    overview = format_context_view(
+        msgs,
+        mode="overview",
+        n_ctx=16384,
+        implicit_system_prompt="You are Potagent.",
+        tool_schemas=tool_schemas,
+    )
+    assert "+implicit system" in overview
+    assert "+2 tools" in overview
+    assert overview.index("+2 tools") < overview.index("+implicit system")
+    assert "Breakdown: tool defs 2" in overview
+    assert overview.index("Breakdown: tool defs 2") < overview.index("system 1")
+    assert "── Tool Definitions (2," in overview
+    assert "read_file, grep" in overview
+    # Tools are their own section, not a row under the messages header.
+    assert overview.index("── Tool Definitions (2,") < overview.index(
+        "── Messages in Context (1) ──"
+    )
+    assert overview.index("── Messages in Context (1) ──") < overview.index(
+        "#0 [system (implicit)]"
+    )
+
+    full = format_context_view(
+        msgs,
+        mode="full",
+        implicit_system_prompt="You are Potagent.",
+        tool_schemas=tool_schemas,
+    )
+    assert "── Tools (2," in full
+    assert "• read_file (" in full
+    assert '"name": "read_file"' in full
+    assert "• grep (" in full
+    assert full.index("── Tools (") < full.index("── #0 [system (implicit)]")
+
+    # Tools alone still count as non-empty context in full mode.
+    tools_only_full = format_context_view([], mode="full", tool_schemas=tool_schemas)
+    assert "(no messages in context)" not in tools_only_full
+    assert "── Tools (2," in tools_only_full

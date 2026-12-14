@@ -17,6 +17,7 @@ from potagent.agent import (
     ToolCallFinished,
     ToolCallStarted,
     close_dangling_tool_calls,
+    default_system_prompt,
     implicit_system_prompt,
     run_agent_turn,
 )
@@ -702,6 +703,128 @@ def test_implicit_system_prompt_requires_agents_content_in_chat_mode(
     explicit = [{"role": "system", "content": "custom"}]
     assert implicit_system_prompt(explicit, tmp_path, tools_enabled=True) is None
     assert implicit_system_prompt([], None, tools_enabled=True) is None
+
+
+def test_default_system_prompt_composes_sections(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_md = tmp_path / "user_AGENTS.md"
+    user_md.write_text("Global user rule.", encoding="utf-8")
+    proj_md = ws / "AGENTS.md"
+    proj_md.write_text("Project rule.", encoding="utf-8")
+    claude_md = ws / "CLAUDE.md"
+    claude_md.write_text("Claude rule.", encoding="utf-8")
+
+    prompt = default_system_prompt(
+        ws,
+        registry=build_default_registry(ws),
+        agents_file=user_md,
+        project_agents_file=proj_md,
+        project_claude_file=claude_md,
+    )
+
+    assert prompt.startswith("# Potagent\n")
+    assert "Active workspace directory:" in prompt
+    # Tool section is generated from the active registry.
+    assert "# Tool Usage" in prompt
+    assert "- Prefer read_file, glob, and grep for file inspection." in prompt
+    assert "- Prefer edit_file for targeted changes to existing files." in prompt
+    assert "# User Instructions\nGlobal user rule." in prompt
+    # Workspace AGENTS.md wins over CLAUDE.md.
+    assert "# Project Instructions (AGENTS.md)\nProject rule." in prompt
+    assert "Claude rule." not in prompt
+
+
+def test_default_system_prompt_claude_fallback_and_optional_sections(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    claude_md = ws / "CLAUDE.md"
+    claude_md.write_text("Claude rule.", encoding="utf-8")
+
+    prompt = default_system_prompt(ws, project_claude_file=claude_md)
+    assert "# Project Instructions (CLAUDE.md)\nClaude rule." in prompt
+    assert "# Tool Usage" not in prompt  # no registry -> no section
+    assert "# User Instructions" not in prompt
+
+    # An empty AGENTS.md counts as missing: CLAUDE.md takes over.
+    (ws / "AGENTS.md").write_text("  \n", encoding="utf-8")
+    prompt2 = default_system_prompt(
+        ws,
+        project_agents_file=ws / "AGENTS.md",
+        project_claude_file=claude_md,
+    )
+    assert "# Project Instructions (CLAUDE.md)" in prompt2
+    assert "Claude rule." in prompt2
+
+    # Chat-only mode: a workspace CLAUDE.md alone unlocks the prompt.
+    unlocked = implicit_system_prompt(
+        [], ws, tools_enabled=False, project_claude_file=claude_md
+    )
+    assert unlocked is not None and "Claude rule." in unlocked
+
+
+def test_default_system_prompt_read_only_and_chat_only_tool_omission(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_md = tmp_path / "user_AGENTS.md"
+    user_md.write_text("Global user rule.", encoding="utf-8")
+
+    ro_reg = build_default_registry(ws, read_only=True)
+    ro_prompt = default_system_prompt(ws, registry=ro_reg)
+    assert "# Tool Usage" in ro_prompt
+    assert "Prefer edit_file" not in ro_prompt
+    assert "Prefer read_file, glob, and grep" not in ro_prompt
+    assert "in_progress" in ro_prompt and "done" in ro_prompt
+
+    # Passing a registry when tools_enabled=False must not emit # Tool Usage.
+    chat_prompt = implicit_system_prompt(
+        [],
+        ws,
+        tools_enabled=False,
+        registry=build_default_registry(ws),
+        agents_file=user_md,
+    )
+    assert chat_prompt is not None
+    assert "# User Instructions\nGlobal user rule." in chat_prompt
+    assert "# Tool Usage" not in chat_prompt
+
+
+def test_default_system_prompt_deduplicates_same_user_and_project_file(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    agents_md = ws / "AGENTS.md"
+    agents_md.write_text("Shared rule.", encoding="utf-8")
+    claude_md = ws / "CLAUDE.md"
+    claude_md.write_text("Claude rule.", encoding="utf-8")
+
+    prompt_agents = default_system_prompt(
+        ws, agents_file=agents_md, project_agents_file=agents_md
+    )
+    assert "# User Instructions\nShared rule." in prompt_agents
+    assert "# Project Instructions" not in prompt_agents
+
+    # Workspace is the config dir: AGENTS.md is user-level, CLAUDE.md is project.
+    prompt_cfg_ws = default_system_prompt(
+        ws,
+        agents_file=agents_md,
+        project_agents_file=agents_md,
+        project_claude_file=claude_md,
+    )
+    assert "# User Instructions\nShared rule." in prompt_cfg_ws
+    assert "# Project Instructions (CLAUDE.md)\nClaude rule." in prompt_cfg_ws
+    assert prompt_cfg_ws.count("Shared rule.") == 1
+
+    prompt_claude = default_system_prompt(
+        ws, agents_file=claude_md, project_claude_file=claude_md
+    )
+    assert "# User Instructions\nClaude rule." in prompt_claude
+    assert "# Project Instructions" not in prompt_claude
 
 
 def test_images_reach_only_a_model_with_vision() -> None:

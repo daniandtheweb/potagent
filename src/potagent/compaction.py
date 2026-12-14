@@ -95,6 +95,18 @@ def estimate_messages_tokens(messages: Sequence[Mapping[str, Any]]) -> int:
     return sum(estimate_message_tokens(m) for m in messages)
 
 
+def estimate_tool_tokens(tool_schema: Mapping[str, Any]) -> int:
+    """Estimate token count for a single OpenAI-format tool definition."""
+    return len(json.dumps(tool_schema, ensure_ascii=False)) // 4 + 4
+
+
+def estimate_tools_tokens(tool_schemas: Sequence[Mapping[str, Any]] | None) -> int:
+    """Estimate total token count for OpenAI-format tool definitions."""
+    if not tool_schemas:
+        return 0
+    return sum(estimate_tool_tokens(s) for s in tool_schemas)
+
+
 def is_context_overflow_error(exc: Exception) -> bool:
     """Return True if exc looks like a server context-window overflow error."""
     if not isinstance(exc, LlamaAPIError):
@@ -382,6 +394,7 @@ def maybe_auto_compact(
     *,
     n_ctx: int | None,
     current_tokens: int = 0,
+    overhead_tokens: int = 0,
     threshold: float = DEFAULT_COMPACT_THRESHOLD,
     keep_recent_ratio: float = DEFAULT_KEEP_RECENT_RATIO,
     model: str | None = None,
@@ -389,8 +402,12 @@ def maybe_auto_compact(
     cancel: StreamCancel | None = None,
     force: bool = False,
 ) -> CompactionResult:
-    """Compact messages in-place if over threshold or forced (micro then full)."""
-    est_tokens = estimate_messages_tokens(messages)
+    """Compact messages in-place if over threshold or forced (micro then full).
+
+    overhead_tokens covers request parts outside messages (implicit system
+    prompt, tool definitions) so the estimate matches the /context total.
+    """
+    est_tokens = estimate_messages_tokens(messages) + overhead_tokens
     effective_tokens = max(current_tokens, est_tokens)
     msg_count = len(messages)
 
@@ -421,7 +438,7 @@ def maybe_auto_compact(
             messages, keep_recent_tokens=keep_recent
         )
         if changed:
-            after_tokens = estimate_messages_tokens(micro_msgs)
+            after_tokens = estimate_messages_tokens(micro_msgs) + overhead_tokens
             hysteresis_limit = int(ctx_limit * max(0.30, threshold - 0.15))
             if after_tokens < hysteresis_limit:
                 messages[:] = micro_msgs
@@ -450,7 +467,7 @@ def maybe_auto_compact(
             messages_before=res.messages_before,
             messages_after=res.messages_after,
             tokens_before=effective_tokens,
-            tokens_after=res.tokens_after,
+            tokens_after=res.tokens_after + overhead_tokens,
             summary=res.summary,
         )
 

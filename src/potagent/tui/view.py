@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import replace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from potagent.agent import implicit_system_prompt as agent_implicit_system_prompt
 from potagent.sessions import SessionSummary, list_sessions
@@ -62,9 +62,19 @@ def implicit_system_prompt(tui: InlineTUI) -> str | None:
         tui.messages,
         tui.config.workspace,
         tools_enabled=tui._tools_enabled,
+        registry=tui._tools,
         agents_file=tui.config.agents_file,
         project_agents_file=tui.config.project_agents_file,
+        project_claude_file=tui.config.project_claude_file,
     )
+
+
+def active_tool_schemas(tui: InlineTUI) -> list[dict[str, Any]] | None:
+    """Return active OpenAI tool schemas sent to the model, or None."""
+    if not tui._tools_enabled:
+        return None
+    schemas = tui._tools.schemas()
+    return schemas or None
 
 
 def format_user_block(tui: InlineTUI, text: str, cols: int) -> list[str]:

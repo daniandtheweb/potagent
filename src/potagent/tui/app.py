@@ -381,6 +381,9 @@ class InlineTUI:
     def _implicit_system_prompt(self) -> str | None:
         return tui_view.implicit_system_prompt(self)
 
+    def _active_tool_schemas(self) -> list[dict[str, Any]] | None:
+        return tui_view.active_tool_schemas(self)
+
     def _build_footer(self) -> PromptFooter:
         return tui_view.build_footer(self)
 

@@ -398,6 +398,7 @@ class _TurnRunner:
                 max_tokens=state.config.max_tokens,
                 agents_file=state.config.agents_file,
                 project_agents_file=state.config.project_agents_file,
+                project_claude_file=state.config.project_claude_file,
                 extra_body=build_thinking_extra_body(
                     state.config, caps=state.thinking_caps
                 ),

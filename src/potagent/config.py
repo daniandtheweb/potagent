@@ -20,20 +20,8 @@ VALID_THINKING_EFFORTS: tuple[str, ...] = (
     "max",
 )
 
-DEFAULT_AGENTS_MD = """# Potagent Agent Instructions
-
-You are Potagent, a concise, accurate coding and workspace assistant.
-
-- Use the provided tools when you need to inspect files, modify code, or run \
-commands inside the active workspace.
-- Keep edits minimal, idiomatic, and verified with tests when applicable.
-- For multi-step tasks, use `todo_write` to track a live checklist, marking \
-the active step `in_progress` and completed steps `done` as you work.
-- Cite only directly observed file paths, symbols, and command outputs.
-"""
-
 DEFAULT_CONFIG_TOML = """# Potagent default configuration reference
-# Reference backups (config.toml.bak, AGENTS.md.bak) are refreshed on each run.
+# Reference backup (config.toml.bak) is refreshed on each run.
 
 [server]
 url = "http://127.0.0.1:9931"
@@ -146,17 +134,15 @@ class Config:
     sessions_dir: Path | None = None
     agents_file: Path | None = None
     project_agents_file: Path | None = None
+    project_claude_file: Path | None = None
 
 
 def ensure_config_files(paths: AppPaths) -> None:
-    """Ensure config_dir exists, refresh .bak templates, and seed missing files."""
+    """Ensure config_dir exists, refresh the config backup, and seed config.toml."""
     paths.config_dir.mkdir(parents=True, exist_ok=True)
     paths.config_backup_file.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
-    paths.agents_backup_file.write_text(DEFAULT_AGENTS_MD, encoding="utf-8")
     if not paths.config_file.exists():
         paths.config_file.write_text(DEFAULT_CONFIG_TOML, encoding="utf-8")
-    if not paths.agents_file.exists():
-        paths.agents_file.write_text(DEFAULT_AGENTS_MD, encoding="utf-8")
 
 
 def _parse_bool_str(raw: str) -> bool | None:
@@ -315,6 +301,7 @@ def load_config(
         sessions_dir=resolved.sessions_dir,
         agents_file=resolved.agents_file,
         project_agents_file=resolved.project_agents_file,
+        project_claude_file=resolved.project_claude_file,
     )
 
     _apply_mapping(cfg, _read_toml(resolved.config_file), base_dir=resolved.config_dir)

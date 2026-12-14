@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from pathlib import Path
 
 from potagent.config import Config
 from potagent.providers.events import (
@@ -551,3 +552,104 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
         assert "read-only" in tui._build_footer().model_section
         tui._read_only = False
         assert "read-only" not in tui._build_footer().model_section
+
+
+def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "CLAUDE.md").write_text("Claude project rule.\n", encoding="utf-8")
+    out = io.StringIO()
+
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        keys = iter(
+            [
+                *keys_from_text("/config"),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+        tui = InlineTUI(
+            config=Config(
+                server_url=url,
+                workspace=ws,
+                project_agents_file=ws / "AGENTS.md",
+                project_claude_file=ws / "CLAUDE.md",
+            ),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        chat = "\n".join(e.text for e in tui._chat_entries)
+        assert f"project instr: {ws / 'CLAUDE.md'}" in chat
+        assert str(ws / "AGENTS.md") not in chat
+        assert "user instr:    (none)" in chat
+        assert "project .toml: (none)" in chat
+
+
+def test_tui_context_full_tracks_tools_readonly_and_tools_off(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    out = io.StringIO()
+
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        keys = iter(
+            [
+                *keys_from_text("/context full"),
+                ("enter", ""),
+                *keys_from_text("/readonly on"),
+                ("enter", ""),
+                *keys_from_text("/context full"),
+                ("enter", ""),
+                *keys_from_text("/tools off"),
+                ("enter", ""),
+                *keys_from_text("/context full"),
+                ("enter", ""),
+                ("ctrl+d", ""),
+            ]
+        )
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=out,
+            key_reader=lambda: next(keys, ("eof", "")),
+            size_fn=lambda: (120, 40),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.run()
+
+        ctx_panels = [e.text for e in tui._chat_entries if e.kind == "context"]
+        assert len(ctx_panels) == 3
+
+        default_panel, ro_panel, off_panel = ctx_panels
+        assert "── Tools (10," in default_panel
+        assert "• write_file (" in default_panel
+        assert "• run_shell (" in default_panel
+        assert default_panel.index("── Tools (10,") < default_panel.index(
+            "── #0 [system (implicit)]"
+        )
+
+        assert "── Tools (7," in ro_panel
+        assert "• write_file (" not in ro_panel
+        assert "• run_shell (" not in ro_panel
+        assert "• read_file (" in ro_panel
+
+        assert "── Tools (" not in off_panel
+        assert "tool defs" not in off_panel

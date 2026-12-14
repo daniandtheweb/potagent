@@ -46,6 +46,8 @@ class ToolSpec:
     parameters: dict[str, Any]
     # Returns the output text, or a full result when there is more to it
     handler: Callable[..., str | ToolExecutionResult]
+    # Selection rules surfaced in the system prompt's tool-usage section
+    guidelines: tuple[str, ...] = ()
     risk: ToolRisk = "read"
     supports_cancel: bool = False
     supports_output_stream: bool = False

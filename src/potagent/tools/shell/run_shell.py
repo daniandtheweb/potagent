@@ -236,8 +236,7 @@ def make_run_shell_tool(root: Path) -> ToolSpec:
         name="run_shell",
         description=(
             "Execute a shell command in the workspace directory (interruptible "
-            "and tail-truncated so errors stay visible). Prefer read_file, "
-            "glob, and grep for file inspection."
+            "and tail-truncated so errors stay visible)."
         ),
         parameters={
             "type": "object",
@@ -255,6 +254,7 @@ def make_run_shell_tool(root: Path) -> ToolSpec:
             "additionalProperties": False,
         },
         handler=lambda args, **kw: _run_shell(root, args, **kw),
+        guidelines=("Prefer read_file, glob, and grep for file inspection.",),
         risk="exec",
         supports_cancel=True,
         supports_output_stream=True,

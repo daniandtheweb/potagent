@@ -124,6 +124,7 @@ class AppPaths:
     agents_backup_file: Path
     project_config_file: Path
     project_agents_file: Path
+    project_claude_file: Path
 
 
 def resolve_paths(
@@ -188,4 +189,5 @@ def resolve_paths(
         agents_backup_file=config_dir / "AGENTS.md.bak",
         project_config_file=ws / ".potagent.toml",
         project_agents_file=ws / "AGENTS.md",
+        project_claude_file=ws / "CLAUDE.md",
     )

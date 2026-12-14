@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any, Literal
 
@@ -9,6 +10,8 @@ from potagent.compaction import (
     DEFAULT_COMPACT_THRESHOLD,
     estimate_message_tokens,
     estimate_messages_tokens,
+    estimate_tool_tokens,
+    estimate_tools_tokens,
     extract_compaction_summary,
     is_compaction_summary_message,
 )
@@ -129,6 +132,8 @@ def _build_context_header(
     *,
     total_est: int,
     imp_tokens: int,
+    tool_count: int = 0,
+    tools_tokens: int = 0,
     n_ctx: int | None,
     reported_tokens: int,
     auto_compact: bool,
@@ -141,9 +146,16 @@ def _build_context_header(
         head_parts = [f"Context: {total_est:,} / {n_ctx:,} est. tokens ({pct}%)"]
     else:
         head_parts = [f"Context: {total_est:,} est. tokens"]
-    head_parts.append(f"{msg_count} {msg_lbl}")
+    msg_part = f"{msg_count} {msg_lbl}"
+    extras: list[str] = []
+    if tool_count > 0:
+        tool_lbl = "tool" if tool_count == 1 else "tools"
+        extras.append(f"+{tool_count} {tool_lbl} ~{tools_tokens:,} tok")
     if implicit_system_prompt:
-        head_parts[1] += f" (+implicit system ~{imp_tokens:,} tok)"
+        extras.append(f"+implicit system ~{imp_tokens:,} tok")
+    if extras:
+        msg_part += f" ({', '.join(extras)})"
+    head_parts.append(msg_part)
     if reported_tokens > 0:
         head_parts.append(f"last server: {reported_tokens:,} tok")
     ac_txt = f"on @ {round(compact_threshold * 100)}%" if auto_compact else "off"
@@ -155,6 +167,8 @@ def _build_context_breakdown(
     messages: Sequence[Mapping[str, Any]],
     *,
     imp_tokens: int,
+    tool_count: int = 0,
+    tools_tokens: int = 0,
     implicit_system_prompt: str | None,
 ) -> str | None:
     counts: dict[str, int] = {}
@@ -176,6 +190,8 @@ def _build_context_breakdown(
 
     known = ("system", "summary", "user", "assistant", "tool")
     bd_parts: list[str] = []
+    if tool_count > 0:
+        bd_parts.append(f"tool defs {tool_count} (~{tools_tokens:,} tok)")
     for bucket in known:
         if counts.get(bucket, 0) <= 0:
             continue
@@ -192,12 +208,49 @@ def _build_context_breakdown(
     return f"Breakdown: {' • '.join(bd_parts)}" if bd_parts else None
 
 
+def _tool_schema_name(schema: Mapping[str, Any]) -> str:
+    fn = schema.get("function")
+    src = fn if isinstance(fn, Mapping) else schema
+    return str(src.get("name") or "tool")
+
+
+def _format_tools_overview(
+    tool_schemas: Sequence[Mapping[str, Any]],
+    tools_tokens: int,
+) -> list[str]:
+    names = ", ".join(_tool_schema_name(s) for s in tool_schemas)
+    return [
+        f"── Tool Definitions ({len(tool_schemas)}, ~{tools_tokens:,} tok) ──",
+        names,
+    ]
+
+
+def _format_tools_full(
+    tool_schemas: Sequence[Mapping[str, Any]],
+    tools_tokens: int,
+) -> list[str]:
+    lines = [f"── Tools ({len(tool_schemas)}, ~{tools_tokens:,} tok) ──"]
+    for idx, schema in enumerate(tool_schemas):
+        if idx > 0:
+            lines.append("")
+        name = _tool_schema_name(schema)
+        est = estimate_tool_tokens(schema)
+        lines.append(f"• {name} (~{est:,} tok)")
+        lines.append(json.dumps(schema, indent=2, ensure_ascii=False))
+    return lines
+
+
 def _format_full_context(
     header_lines: list[str],
     messages: Sequence[Mapping[str, Any]],
     implicit_system_prompt: str | None,
+    *,
+    tool_schemas: Sequence[Mapping[str, Any]] | None = None,
+    tools_tokens: int = 0,
 ) -> str:
     lines = list(header_lines)
+    if tool_schemas:
+        lines.extend(["", *_format_tools_full(tool_schemas, tools_tokens)])
     if implicit_system_prompt:
         lines.extend(
             [
@@ -209,7 +262,7 @@ def _format_full_context(
                 ),
             ]
         )
-    if not messages and not implicit_system_prompt:
+    if not messages and not implicit_system_prompt and not tool_schemas:
         lines.extend(["", "(no messages in context)"])
     for idx, msg in enumerate(messages, start=1):
         lines.extend(["", _format_single_message_full(idx, msg)])
@@ -251,6 +304,8 @@ def _format_overview_context(
     *,
     imp_tokens: int,
     implicit_system_prompt: str | None,
+    tool_schemas: Sequence[Mapping[str, Any]] | None = None,
+    tools_tokens: int = 0,
 ) -> str:
     lines = list(header_lines)
     summary = extract_compaction_summary(messages)
@@ -261,6 +316,9 @@ def _format_overview_context(
                 latest_summary_idx = idx
                 break
         lines.extend(["", "── Compacted Summary ──", summary])
+
+    if tool_schemas:
+        lines.extend(["", *_format_tools_overview(tool_schemas, tools_tokens)])
 
     lines.extend(["", f"── Messages in Context ({len(messages)}) ──"])
     if implicit_system_prompt:
@@ -293,6 +351,7 @@ def format_context_view(
     auto_compact: bool = True,
     compact_threshold: float = DEFAULT_COMPACT_THRESHOLD,
     implicit_system_prompt: str | None = None,
+    tool_schemas: Sequence[Mapping[str, Any]] | None = None,
 ) -> str:
     """Format an inspection view of the current LLM context and compaction state."""
     if mode == "summary":
@@ -308,10 +367,14 @@ def format_context_view(
         if implicit_system_prompt
         else 0
     )
+    tools_tokens = estimate_tools_tokens(tool_schemas)
+    tool_count = len(tool_schemas) if tool_schemas else 0
     header = _build_context_header(
         len(messages),
-        total_est=msg_tokens + imp_tokens,
+        total_est=msg_tokens + imp_tokens + tools_tokens,
         imp_tokens=imp_tokens,
+        tool_count=tool_count,
+        tools_tokens=tools_tokens,
         n_ctx=n_ctx,
         reported_tokens=reported_tokens,
         auto_compact=auto_compact,
@@ -322,16 +385,26 @@ def format_context_view(
     breakdown = _build_context_breakdown(
         messages,
         imp_tokens=imp_tokens,
+        tool_count=tool_count,
+        tools_tokens=tools_tokens,
         implicit_system_prompt=implicit_system_prompt,
     )
     if breakdown:
         header_lines.append(breakdown)
 
     if mode == "full":
-        return _format_full_context(header_lines, messages, implicit_system_prompt)
+        return _format_full_context(
+            header_lines,
+            messages,
+            implicit_system_prompt,
+            tool_schemas=tool_schemas,
+            tools_tokens=tools_tokens,
+        )
     return _format_overview_context(
         header_lines,
         messages,
         imp_tokens=imp_tokens,
         implicit_system_prompt=implicit_system_prompt,
+        tool_schemas=tool_schemas,
+        tools_tokens=tools_tokens,
     )
