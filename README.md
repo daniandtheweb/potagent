@@ -102,8 +102,13 @@ Thank you to all the contributors!
 
 ## Star History
 
-[![Star History Chart](https://api.star-history.com/svg?repos=daniandtheweb/potagent&type=Date)](https://star-history.com/#daniandtheweb/potagent&Date)
-
+<a href="https://www.star-history.com/?type=date&repos=daniandtheweb%2Fpotagent">
+ <picture>
+   <source media="(prefers-color-scheme: dark)" srcset="https://api.star-history.com/chart?repos=daniandtheweb/potagent&type=date&theme=dark&legend=top-left" />
+   <source media="(prefers-color-scheme: light)" srcset="https://api.star-history.com/chart?repos=daniandtheweb/potagent&type=date&legend=top-left" />
+   <img alt="Star History Chart" src="https://api.star-history.com/chart?repos=daniandtheweb/potagent&type=date&legend=top-left" />
+ </picture>
+</a>
 ## License
 
 AGPL-3.0-only — see [LICENSE.md](LICENSE.md).
