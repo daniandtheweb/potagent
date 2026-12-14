@@ -2,7 +2,7 @@
 
 A minimal, zero-runtime-dependency LLM agent harness built for [llama.cpp](https://github.com/ggml-org/llama.cpp) (`llama-server`).
 
-> *Pòta*, a harmless interjection from the Brescian dialect (Brescia, Italy) meaning "oh well, don't overthink it" — the spirit of a lightweight agent that takes things in stride and gets the job done. *Pòta, it's an agent.*
+> *Pòta*, a harmless interjection from the Brescian dialect (Brescia, Italy) meaning "oh well, don't overthink it" — the spirit of a lightweight agent that takes things in stride and gets the job done. *Pòta, it's an agent harness.*
 
 ## Features
 
