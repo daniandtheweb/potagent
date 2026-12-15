@@ -37,6 +37,7 @@ from potagent.tui import sessions as tui_sessions
 from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
 from potagent.tui.completions import CompletionMenu, parse_index
+from potagent.tui.overlay import OverlayBox
 from potagent.ui.ansi import (
     DIM,
     RESET,
@@ -170,6 +171,10 @@ class InlineTUI:
         # Set while a modal picker owns the bottom of the screen, so redraws
         # requested by background threads repaint the picker, not the prompt.
         self._modal_draw: Callable[[], None] | None = None
+        # The box drawn over the chat while one is open, and where the last
+        # frame drew it, as (top, left, height, width)
+        self._overlay: OverlayBox | None = None
+        self._overlay_rect: tuple[int, int, int, int] | None = None
         self._load_gen = 0
         self._loading_done = threading.Event()
         self._loading_done.set()

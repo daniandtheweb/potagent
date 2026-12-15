@@ -11,6 +11,7 @@ from potagent.agent import implicit_system_prompt as agent_implicit_system_promp
 from potagent.sessions import SessionSummary, list_sessions
 from potagent.tree import ChatEntry
 from potagent.tui.completions import get_completions
+from potagent.tui.overlay import overlay_frame
 from potagent.ui.ansi import (
     ASSISTANT_MARKER,
     BOLD,
@@ -665,6 +666,7 @@ def render_frame(
             scroll_offset=tui._scroll_offset,
             selection=selection,
             chat_meta=chat_meta,
+            overlay=overlay_frame(tui, cols, chat_height),
         )
         tui._scroll_offset = offset
         _record_scroll_anchor(tui, chunks, len(wrapped_chat))

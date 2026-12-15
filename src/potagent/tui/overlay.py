@@ -1,0 +1,102 @@
+"""
+Boxes drawn over the chat, such as info panels and pickers, and the key
+loop that runs while one is open. The chat and the footer keep drawing
+under an open box, so output from background threads stays live.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Protocol
+
+from potagent.ui.ansi import display_width
+from potagent.ui.screen import Overlay, place_overlay
+from potagent.ui.selection import RowMeta
+
+if TYPE_CHECKING:
+    from potagent.tui.app import InlineTUI
+
+MAX_BOX_WIDTH = 100
+# Room left around the box, so the chat still shows on every side
+BOX_MARGIN_COLS = 2
+BOX_MARGIN_ROWS = 1
+
+
+class OverlayBox(Protocol):
+    """What a box needs to be shown with run_overlay."""
+
+    def render(
+        self, width: int, height: int, use_color: bool
+    ) -> tuple[list[str], list[RowMeta], tuple[int, int] | None]:
+        """
+        The box rows, at most width cells wide and height rows tall; one
+        RowMeta per row, in the box's own columns; and the cursor as a
+        (row, col) in the box, or None to hide it.
+        """
+        ...
+
+    def handle_key(self, kind: str, val: str) -> bool | None:
+        """True to confirm the box, False to close it, None to keep it open."""
+        ...
+
+    def scroll(self, delta: int) -> None:
+        """Scroll by delta rows, towards the end when delta is positive."""
+        ...
+
+
+def overlay_frame(tui: InlineTUI, cols: int, chat_height: int) -> Overlay | None:
+    """
+    The open box, sized and placed over the chat, or None when no box is
+    open or the chat has no rows to show it on. Also records where the box
+    is, for the mouse.
+    """
+    box = tui._overlay
+    tui._overlay_rect = None
+    if box is None or chat_height <= 0:
+        return None
+    width = max(1, min(cols - 2 * BOX_MARGIN_COLS, MAX_BOX_WIDTH))
+    height = max(1, chat_height - 2 * BOX_MARGIN_ROWS)
+    lines, metas, cursor = box.render(width, height, tui._use_color)
+    box_w = max((display_width(line) for line in lines), default=0)
+    top, left = place_overlay(len(lines), box_w, cols, chat_height)
+    tui._overlay_rect = (top, left, len(lines), box_w)
+    return Overlay(lines, metas, top, left, cursor)
+
+
+def run_overlay(
+    tui: InlineTUI, box: OverlayBox, next_key: Callable[[], tuple[str, str]]
+) -> bool:
+    """Show box over the chat until it is confirmed (True) or closed (False)."""
+    with tui._render_lock:
+        tui._overlay = box
+        tui._selection = None
+        tui._selecting = False
+    try:
+        while True:
+            tui._draw_footer()
+            kind, val = next_key()
+            if kind in ("eof", "ctrl+c", "ctrl+d"):
+                return False
+            if kind == "mouse":
+                tui._handle_mouse(val)
+                continue
+            if kind == "resize":
+                tui._selection = None
+                continue
+            if kind == "tick":
+                continue
+
+            with tui._render_lock:
+                tui._selection = None
+                tui._selecting = False
+                tui._hint_notice = None
+                decision = box.handle_key(kind, val)
+            if decision is not None:
+                return decision
+    finally:
+        with tui._render_lock:
+            tui._overlay = None
+            tui._overlay_rect = None
+            # A selection made in the box would otherwise stay on the chat.
+            tui._selection = None
+            tui._selecting = False

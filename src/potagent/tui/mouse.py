@@ -269,7 +269,9 @@ def _handle_press(tui: InlineTUI, row: int, col: int, alt_held: bool) -> bool:
 
     tui._selection = Selection(row, col, row, col, rectangular=alt_held)
     tui._selecting = True
-    if row < tui._chat_height:
+    # A selection in the chat follows its text when the chat scrolls; one in
+    # a box stays where the box is.
+    if row < tui._chat_height and tui._overlay is None:
         tui._select_anchor = tui._scroll_offset + tui._chat_height - 1 - row
     return True
 
@@ -325,12 +327,50 @@ def _handle_release(tui: InlineTUI, row: int, col: int) -> bool:
     return True
 
 
+def _handle_overlay_mouse(
+    tui: InlineTUI, action: str, row: int, col: int
+) -> bool | None:
+    """
+    The mouse while a box is open: the wheel scrolls the box wherever the
+    pointer is, and presses outside the box are ignored. None leaves the
+    event to the usual handling.
+    """
+    rect = tui._overlay_rect
+    with tui._render_lock:
+        if action in ("wheel_up", "wheel_down") and tui._overlay is not None:
+            tui._overlay.scroll(-3 if action == "wheel_up" else 3)
+            tui._selection = None
+            tui._selecting = False
+            return True
+    if action == "press":
+        if rect is None:
+            return False
+        top, left, height, width = rect
+        if not (top <= row < top + height and left <= col < left + width):
+            return False
+    return None
+
+
+def _clamp_to_overlay(tui: InlineTUI, row: int) -> int:
+    """row moved onto the box, so a drag past it selects nothing outside."""
+    rect = tui._overlay_rect
+    if rect is None:
+        return row
+    top, _left, height, _width = rect
+    return max(top, min(row, top + height - 1))
+
+
 def handle_mouse(tui: InlineTUI, seq: str) -> bool:
     """Handle an SGR mouse escape sequence and return whether UI state changed."""
     parsed = parse_sgr_mouse(seq)
     if parsed is None:
         return False
     action, row, col, alt_held = parsed
+    if tui._overlay is not None:
+        handled = _handle_overlay_mouse(tui, action, row, col)
+        if handled is not None:
+            return handled
+        row = _clamp_to_overlay(tui, row)
     if action in ("wheel_up", "wheel_down"):
         return _handle_wheel(tui, action, row)
     if action == "press":
