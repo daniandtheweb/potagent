@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from potagent.tools.files.edit_match import find, miss_hint
-from potagent.tools.paths import display_path, missing_path_message, resolve_path
+from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolSpec
 
 BOM = chr(0xFEFF)
@@ -89,10 +89,7 @@ def _run_edit_file(root: Path, args: dict[str, Any]) -> str:
             "No changes to apply: old_string and new_string are identical."
         )
 
-    path = resolve_path(root, raw_path)
-    shown = display_path(root, path)
-    if not path.exists():
-        raise FileNotFoundError(missing_path_message(root, raw_path))
+    path, shown = resolve_existing(root, raw_path)
     if path.is_dir():
         raise IsADirectoryError(f"{shown} is a directory; edit_file changes files.")
     if not path.is_file():

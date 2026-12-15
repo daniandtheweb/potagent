@@ -20,6 +20,17 @@ def resolve_path(workspace_root: Path, raw_path: str) -> Path:
     return (workspace_root / Path(raw_path).expanduser()).resolve()
 
 
+def resolve_existing(workspace_root: Path, raw_path: str) -> tuple[Path, str]:
+    """The existing path a tool argument names, and how it is shown to the model.
+
+    A missing path raises FileNotFoundError with "Did you mean" suggestions.
+    """
+    path = resolve_path(workspace_root, raw_path)
+    if not path.exists():
+        raise FileNotFoundError(missing_path_message(workspace_root, raw_path))
+    return path, display_path(workspace_root, path)
+
+
 def display_path(workspace_root: Path, path: Path) -> str:
     """How a path is shown to the model.
 

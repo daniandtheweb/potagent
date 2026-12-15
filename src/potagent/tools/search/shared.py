@@ -8,7 +8,7 @@ from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from potagent.tools.common import DEFAULT_IGNORE_DIRS, expand_braces, matches_glob
-from potagent.tools.paths import display_path, missing_path_message, resolve_path
+from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolExecutionResult
 
 MAX_BYTES = 50 * 1024
@@ -30,10 +30,7 @@ def resolve_search_path(
     A missing path gets "Did you mean" suggestions. A file is only accepted
     when files_allowed; otherwise the path must be a folder.
     """
-    target = resolve_path(root, raw_path)
-    shown = display_path(root, target)
-    if not target.exists():
-        raise FileNotFoundError(missing_path_message(root, raw_path))
+    target, shown = resolve_existing(root, raw_path)
     if not files_allowed and not target.is_dir():
         raise NotADirectoryError(f"{shown} is not a directory.")
     return target, shown

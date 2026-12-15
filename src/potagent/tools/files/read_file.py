@@ -15,7 +15,7 @@ from potagent.images import (
     sniff_unsupported_media,
 )
 from potagent.tools.common import positive_int_arg
-from potagent.tools.paths import display_path, missing_path_message, resolve_path
+from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolExecutionResult, ToolSpec
 
 # The same page size as pi and opencode
@@ -169,10 +169,7 @@ def _run_read_file(root: Path, args: dict[str, Any]) -> str | ToolExecutionResul
     offset = positive_int_arg(args, "offset") or 1
     limit = min(positive_int_arg(args, "limit") or MAX_LINES, MAX_LINES)
 
-    target = resolve_path(root, raw_path)
-    shown = display_path(root, target)
-    if not target.exists():
-        raise FileNotFoundError(missing_path_message(root, raw_path))
+    target, shown = resolve_existing(root, raw_path)
     if target.is_dir():
         raise IsADirectoryError(f"{shown} is a directory; use list_dir to list it.")
     if not target.is_file():

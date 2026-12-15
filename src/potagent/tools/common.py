@@ -1,4 +1,4 @@
-"""Shared limits, path sandbox, truncation, binary, and glob helpers."""
+"""Shared limits, argument, truncation and glob helpers."""
 
 from __future__ import annotations
 

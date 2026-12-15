@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from potagent.tools.common import positive_int_arg
-from potagent.tools.paths import display_path, missing_path_message, resolve_path
+from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolSpec
 
 DEFAULT_LIMIT = 500
@@ -27,10 +27,7 @@ def _run_list_dir(root: Path, args: dict[str, Any]) -> str:
     raw_path = str(args.get("path") or ".")
     limit = positive_int_arg(args, "limit") or DEFAULT_LIMIT
 
-    folder = resolve_path(root, raw_path)
-    shown = display_path(root, folder)
-    if not folder.exists():
-        raise FileNotFoundError(missing_path_message(root, raw_path))
+    folder, shown = resolve_existing(root, raw_path)
     if folder.is_file():
         raise NotADirectoryError(f"{shown} is a file; use read_file to read it.")
     if not folder.is_dir():
