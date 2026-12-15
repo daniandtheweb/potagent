@@ -37,6 +37,7 @@ from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, StreamCancel
 from potagent.sessions import TurnProgress
 from potagent.tools.formatting import format_tool_args_preview
+from potagent.tools.todo.todo_write import is_finished
 from potagent.tree import ChatEntry, TreeNode, summarize_turn
 from potagent.tui.attachments import resolve_prompt
 from potagent.tui.mouse import autoscroll_selection
@@ -306,7 +307,7 @@ class _StreamTurnRunner:
     def _prepare_turn(self) -> None:
         tui = self.tui
         with tui._render_lock:
-            if tui._todos and all(t.status in ("done", "skipped") for t in tui._todos):
+            if is_finished(tui._todos):
                 tui._todos.clear()
                 tui._tools.clear_todos()
         self._turn_entry_start = len(tui._chat_entries)

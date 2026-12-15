@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import io
+import json
 
 from potagent.config import Config
-from potagent.providers.events import StreamDone, TextDelta
+from potagent.providers.events import StreamDone, TextDelta, ToolCallDelta
 from potagent.providers.llamacpp.client import LlamaClient
-from potagent.sessions import encode_workspace_dir, list_sessions
+from potagent.sessions import encode_workspace_dir, list_sessions, load_session
+from potagent.tools.spec import TodoItem
 from potagent.tui.app import InlineTUI
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text
@@ -420,3 +422,63 @@ def test_tui_saves_prompt_progress_and_keeps_failed_prompt(tmp_path: object) -> 
         assert loaded.summary.turn_count == 2
         assert loaded.tree.nodes[3].user_text == "Retry me"
         assert loaded.tree.nodes[4].summary == "(empty reply) [error]"
+
+
+def test_tui_tree_and_resume_restore_the_todo_list(tmp_path: object) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+    sessions_dir = Path(str(tmp_path)) / "sessions"
+    plan = json.dumps({"todos": [{"content": "Step one", "status": "in_progress"}]})
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+        step = 0
+
+        def fake_stream(*_args: object, **_kwargs: object) -> object:
+            nonlocal step
+            step += 1
+            if step == 1:
+                yield ToolCallDelta(
+                    index=0, id="t1", name="todo_write", arguments_delta=plan
+                )
+                yield StreamDone(finish_reason="tool_calls", usage=None)
+                return
+            yield TextDelta("Working on it.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            sessions_dir=sessions_dir,
+            out=io.StringIO(),
+            size_fn=lambda: (120, 32),
+            clipboard_fn=lambda _t: None,
+        )
+        expected = [TodoItem("Step one", "in_progress")]
+        tui._run_stream_turn("Plan it", poll_stdin=False)
+        assert tui._todos == expected
+
+        # #0 is before the call, #2 is the reply that made it
+        tui._navigate_to_tree_node(0)
+        assert tui._todos == []
+        assert tui._tools.todos == []
+        tui._navigate_to_tree_node(2)
+        assert tui._todos == expected
+        assert tui._tools.todos == expected
+
+        assert tui._handle_slash("/new", lambda: ("eof", "")) is True
+        assert tui._todos == []
+        saved = list_sessions(sessions_dir, workspace=ws)
+        tui._apply_loaded_session(load_session(saved[0].path))
+        assert tui._todos == expected
+        assert tui._tools.todos == expected

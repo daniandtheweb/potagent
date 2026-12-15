@@ -778,7 +778,7 @@ def test_default_system_prompt_read_only_and_chat_only_tool_omission(
     assert "# Tool Usage" in ro_prompt
     assert "Prefer edit_file" not in ro_prompt
     assert "Prefer read_file, glob, and grep" not in ro_prompt
-    assert "in_progress" in ro_prompt and "done" in ro_prompt
+    assert "Use todo_write for tasks with 3 or more steps" in ro_prompt
 
     # Passing a registry when tools_enabled=False must not emit # Tool Usage.
     chat_prompt = implicit_system_prompt(

@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from potagent.images import message_text
 from potagent.sessions import LoadedSession, SessionRecorder, load_session
+from potagent.tools.todo.todo_write import todos_from_messages
 from potagent.tree import ConversationTree, TreeNode, summarize_text
 from potagent.tui.attachments import prompt_text_from_content
 from potagent.ui.ansi import DIM, RED, YELLOW
@@ -15,6 +16,13 @@ from potagent.ui.prompt import sanitize_prompt_text
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
+
+
+def _restore_todos(tui: InlineTUI) -> None:
+    """Show the checklist the conversation's last todo_write call set."""
+    todos = todos_from_messages(tui.messages)
+    tui._todos = list(todos)
+    tui._tools.set_todos(todos)
 
 
 def start_new_session(tui: InlineTUI) -> None:
@@ -70,8 +78,7 @@ def apply_loaded_session(tui: InlineTUI, loaded: LoadedSession) -> None:
         tui.messages = copy.deepcopy(cur.messages)
         tui._chat_entries = copy.deepcopy(cur.chat_entries)
         tui._next_entry_id = cur.next_entry_id
-        tui._todos.clear()
-        tui._tools.clear_todos()
+        _restore_todos(tui)
         tui.last_total_tokens = cur.total_tokens
         tui.last_prompt_per_sec = None
         tui.last_tok_per_sec = None
@@ -152,6 +159,7 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
         tui.messages = copy.deepcopy(dest_node.messages)
         tui._chat_entries = copy.deepcopy(dest_node.chat_entries)
         tui._next_entry_id = dest_node.next_entry_id
+        _restore_todos(tui)
         tui.last_total_tokens = dest_node.total_tokens
         tui.last_prompt_per_sec = None
         tui.last_tok_per_sec = None
