@@ -7,7 +7,7 @@ import io
 from potagent.config import Config
 from potagent.providers.events import StreamDone, TextDelta
 from potagent.providers.llamacpp.client import LlamaClient
-from potagent.tui.app import InlineTUI
+from potagent.tui.app import CTRL_C_EXIT_WINDOW, InlineTUI
 from potagent.tui.view import (
     active_completions,
     expand_chat_lines,
@@ -176,7 +176,9 @@ def test_double_ctrl_c_to_exit() -> None:
 def test_ctrl_c_notice_goes_away_after_the_window() -> None:
     with _mock_server("single") as (url, _state):
         client = LlamaClient(url)
-        times = iter([1.0, 2.0, 3.0, 3.5])
+        inside = 1.0 + CTRL_C_EXIT_WINDOW / 2
+        after = 1.0 + CTRL_C_EXIT_WINDOW * 2
+        times = iter([1.0, inside, after, after + 0.5])
         tui = InlineTUI(
             config=Config(server_url=url),
             client=client,
