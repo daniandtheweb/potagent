@@ -10,8 +10,6 @@ from typing import Any
 MAX_LINE_CHARS = 2_000
 SHELL_MAX_LINES = 400
 SHELL_MAX_BYTES = 20_000
-DIFF_MAX_LINES = 120
-DIFF_MAX_BYTES = 8_000
 SHELL_STREAM_CAP_BYTES = 512_000
 # Far more alternatives than a real "{a,b}" glob needs
 MAX_BRACE_PATTERNS = 1_000
@@ -62,31 +60,6 @@ def clip_line(line: str, limit: int = MAX_LINE_CHARS) -> str:
     if len(line) <= limit:
         return line
     return f"{line[:limit]} ... [truncated {len(line) - limit:,} chars]"
-
-
-def truncate_head(
-    lines: list[str],
-    *,
-    max_lines: int,
-    max_bytes: int,
-    max_line_chars: int = MAX_LINE_CHARS,
-) -> tuple[list[str], bool, int]:
-    """Keep leading whole lines within line/byte limits (clipped per line)."""
-    if not lines:
-        return [], False, 0
-
-    kept: list[str] = []
-    used_bytes = 0
-    for idx, raw_line in enumerate(lines):
-        if len(kept) >= max_lines:
-            return kept, True, len(lines) - idx
-        line = clip_line(raw_line, max_line_chars)
-        line_bytes = len(line.encode("utf-8")) + (1 if kept else 0)
-        if kept and used_bytes + line_bytes > max_bytes:
-            return kept, True, len(lines) - idx
-        kept.append(line)
-        used_bytes += line_bytes
-    return kept, False, 0
 
 
 def truncate_tail(

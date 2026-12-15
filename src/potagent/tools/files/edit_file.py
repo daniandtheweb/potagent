@@ -1,185 +1,192 @@
-"""Surgical workspace file editing tool."""
+"""Workspace file editing tool."""
 
 from __future__ import annotations
 
+import bisect
 import difflib
 import re
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import (
-    DIFF_MAX_BYTES,
-    DIFF_MAX_LINES,
-    resolve_in_workspace,
-    truncate_head,
-)
+from potagent.tools.files.edit_match import find, miss_hint
+from potagent.tools.paths import display_path, missing_path_message, resolve_path
 from potagent.tools.spec import ToolSpec
 
+BOM = chr(0xFEFF)
+DIFF_CONTEXT = 2
+DIFF_MAX_LINES = 50
+DIFF_MAX_BYTES = 4 * 1024
+DIFF_LINE_CHARS = 500
 
-def _close_match_hint(text: str, old_text: str) -> str:
-    probe = next((ln.strip() for ln in old_text.splitlines() if ln.strip()), "")
-    if not probe:
-        return ""
-    best_line = ""
-    best_no = 0
-    best_ratio = 0.0
-    for line_no, raw_ln in enumerate(text.splitlines(), start=1):
-        cand = raw_ln.strip()
-        if not cand:
-            continue
-        if probe in cand or cand in probe:
-            best_line = cand
-            best_no = line_no
-            best_ratio = 1.0
+
+def _read_text(path: Path, shown: str) -> str:
+    """The file's text, or an error saying why edit_file can't change it."""
+    data = path.read_bytes()
+    if b"\0" in data:
+        raise ValueError(f"Cannot edit binary file {shown}")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise ValueError(
+            f"Cannot edit {shown}: it is not valid UTF-8. Use write_file to replace "
+            "it, or run_shell to change it."
+        ) from None
+
+
+def _line_ending(region: str, text: str) -> str:
+    """The line ending for new lines: the region's own, else the file's usual one."""
+    crlf = region.count("\r\n")
+    lf = region.count("\n") - crlf
+    if crlf and not lf:
+        return "\r\n"
+    if lf and not crlf:
+        return "\n"
+    crlf = text.count("\r\n")
+    return "\r\n" if crlf > text.count("\n") - crlf else "\n"
+
+
+def _lines(text: str) -> list[str]:
+    """The text's lines as read_file numbers them: split on "\n" only."""
+    lines = text.split("\n")
+    # The final newline ends the last line; it doesn't start another one
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _diff(before: str, after: str) -> str:
+    """A unified diff with line numbers as read_file shows them, cut to a small size."""
+    lines = difflib.unified_diff(
+        _lines(before), _lines(after), n=DIFF_CONTEXT, lineterm=""
+    )
+    shown: list[str] = []
+    used_bytes = 0
+    # The first two lines are the "---" and "+++" file names
+    for index, line in enumerate(list(lines)[2:]):
+        if len(line) > DIFF_LINE_CHARS:
+            line = line[:DIFF_LINE_CHARS] + " [...]"
+        used_bytes += len(line.encode("utf-8")) + 1
+        if index == DIFF_MAX_LINES or used_bytes > DIFF_MAX_BYTES:
+            shown.append("[Diff cut short. Use read_file to check the rest.]")
             break
-        ratio = difflib.SequenceMatcher(None, probe, cand).ratio()
-        if ratio > best_ratio:
-            best_ratio = ratio
-            best_line = cand
-            best_no = line_no
-    if best_ratio < 0.55 or not best_line:
-        return ""
-    preview = best_line if len(best_line) <= 72 else best_line[:69] + "..."
-    return f" (closest line around line {best_no}: {preview!r})"
-
-
-def _replace_preserving_newlines(
-    raw_text: str,
-    old_text: str,
-    new_text: str,
-    *,
-    replace_all: bool,
-) -> tuple[int, str]:
-    """Return (match count, edited text), keeping the file's line endings."""
-    limit = 0 if replace_all else 1
-    crlf_count = raw_text.count("\r\n")
-    if not crlf_count:
-        count = raw_text.count(old_text)
-        return count, raw_text.replace(old_text, new_text, -1 if replace_all else 1)
-
-    # Match line breaks in old_text against either ending, and write new_text
-    # with the endings of the text it replaces, so untouched lines keep their
-    # endings and no bare LF lands in a CRLF file.
-    lone_lf_count = raw_text.count("\n") - crlf_count
-    dominant_nl = "\r\n" if crlf_count >= lone_lf_count else "\n"
-    old_lf = old_text.replace("\r\n", "\n")
-    new_lf = new_text.replace("\r\n", "\n")
-    pattern = re.compile(r"\r?\n".join(re.escape(p) for p in old_lf.split("\n")))
-
-    def _replacement(match: re.Match[str]) -> str:
-        found = match.group(0)
-        if "\r\n" in found:
-            nl = "\r\n"
-        elif "\n" in found:
-            nl = "\n"
-        else:
-            nl = dominant_nl
-        return new_lf.replace("\n", nl)
-
-    count = len(pattern.findall(raw_text))
-    return count, pattern.sub(_replacement, raw_text, count=limit)
+        shown.append(line)
+    return "\n".join(shown)
 
 
 def _run_edit_file(root: Path, args: dict[str, Any]) -> str:
     raw_path = str(args["path"])
-    old_text = str(args["old_text"])
-    new_text = str(args["new_text"])
+    # Line breaks are matched as "\n"; the file's own endings are kept
+    old_string = str(args["old_string"]).replace("\r\n", "\n")
+    new_string = str(args["new_string"]).replace("\r\n", "\n")
     replace_all = bool(args.get("replace_all", False))
-    if not old_text:
-        raise ValueError("old_text must be non-empty")
-    if old_text == new_text:
-        raise ValueError("old_text and new_text are identical; no changes made")
-
-    target = resolve_in_workspace(root, raw_path)
-    if not target.exists():
-        raise FileNotFoundError(f"File does not exist: {raw_path}")
-    if not target.is_file():
-        raise IsADirectoryError(f"Not a file: {raw_path}")
-
-    rel = target.relative_to(root).as_posix()
-    raw_bytes = target.read_bytes()
-    if b"\x00" in raw_bytes[:8192]:
-        raise ValueError(f"Cannot edit binary file: {rel}")
-    try:
-        raw_text = raw_bytes.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise ValueError(f"File is not valid UTF-8: {rel}") from exc
-
-    count, final_text = _replace_preserving_newlines(
-        raw_text, old_text, new_text, replace_all=replace_all
-    )
-    if count == 0:
-        hint = _close_match_hint(raw_text, old_text)
+    if not old_string:
         raise ValueError(
-            f"old_text not found in {raw_path}{hint}. "
-            "Call read_file to verify exact text."
+            "old_string must not be empty. Use write_file to create or overwrite "
+            "a file."
         )
-    if count > 1 and not replace_all:
+    if old_string == new_string:
         raise ValueError(
-            f"old_text matched {count} times in {raw_path}; "
-            "provide more context or set replace_all=true"
+            "No changes to apply: old_string and new_string are identical."
         )
 
-    replaced = count if replace_all else 1
-    target.write_bytes(final_text.encode("utf-8"))
+    path = resolve_path(root, raw_path)
+    shown = display_path(root, path)
+    if not path.exists():
+        raise FileNotFoundError(missing_path_message(root, raw_path))
+    if path.is_dir():
+        raise IsADirectoryError(f"{shown} is a directory; edit_file changes files.")
+    if not path.is_file():
+        raise ValueError(f"{shown} is not a regular file.")
 
-    diff_lines = list(
-        difflib.unified_diff(
-            raw_text.splitlines(),
-            final_text.splitlines(),
-            fromfile=f"a/{rel}",
-            tofile=f"b/{rel}",
-            n=2,
-            lineterm="",
+    text = _read_text(path, shown)
+    # read_file doesn't show a BOM, so old_string can't contain one
+    bom = BOM if text.startswith(BOM) else ""
+    text = text.removeprefix(bom)
+
+    # Matching happens on the text as read_file shows it, with "\n" endings.
+    # Each CRLF there is one character shorter; these are the places where a
+    # "\r" was dropped, to turn offsets back into ones in the file.
+    view = text.replace("\r\n", "\n")
+    dropped = [
+        match.start() - count for count, match in enumerate(re.finditer("\r\n", text))
+    ]
+
+    def in_file(offset: int) -> int:
+        return offset + bisect.bisect_left(dropped, offset)
+
+    found = find(view, old_string, new_string)
+    if found is None:
+        hint = miss_hint(view, old_string, new_string)
+        message = (
+            f"Could not find old_string in {shown}. It must match the file exactly, "
+            "including indentation."
         )
-    )
-    kept_diff, diff_trunc, omitted = truncate_head(
-        diff_lines,
-        max_lines=DIFF_MAX_LINES,
-        max_bytes=DIFF_MAX_BYTES,
-    )
-    header = f"Edited {rel} ({replaced} replacement(s))"
-    if not kept_diff:
-        return header
-    out = [header, *kept_diff]
-    if diff_trunc:
-        out.append(f"... [diff truncated: {omitted} more lines]")
-    return "\n".join(out)
+        raise ValueError(message + (f"\n\n{hint}" if hint else ""))
+    if len(found.spans) > 1 and not replace_all:
+        raise ValueError(
+            f"old_string matches {len(found.spans)} times in {shown}. Add more "
+            "surrounding lines to make it unique, or set replace_all to replace "
+            "every match."
+        )
+
+    spans = found.spans if replace_all else found.spans[:1]
+    parts = []
+    position = 0
+    for start, end in spans:
+        start, end = in_file(start), in_file(end)
+        ending = _line_ending(text[start:end], text)
+        parts += [text[position:start], found.new_string.replace("\n", ending)]
+        position = end
+    parts.append(text[position:])
+    edited = "".join(parts)
+    if edited == text:
+        raise ValueError(f"No changes to apply: the edit leaves {shown} unchanged.")
+    path.write_bytes((bom + edited).encode("utf-8"))
+
+    count = len(spans)
+    details = [f"{count} replacement{'' if count == 1 else 's'}"]
+    details += [f"matched {note}" for note in found.notes]
+    header = f"Edited {shown} ({', '.join(details)})"
+    diff = _diff(view, edited.replace("\r\n", "\n"))
+    return f"{header}\n{diff}"
 
 
 def make_edit_file_tool(root: Path) -> ToolSpec:
-    """Create the workspace-scoped edit_file tool specification."""
+    """Create the edit_file tool specification."""
     return ToolSpec(
         name="edit_file",
         description=(
-            "Surgically replace exact text in an existing workspace file and "
-            "return a unified diff. Fails if old_text is missing, identical, "
-            "or ambiguous unless replace_all=true."
+            "Edit a file by replacing old_string with new_string. Copy old_string "
+            "from read_file output with its exact indentation, but without the "
+            "'12: ' line-number prefix. old_string must match one place in the "
+            "file; add surrounding lines to make it unique, or set replace_all to "
+            "change every match. Typographic quotes, dashes and spaces, and "
+            "trailing whitespace, are forgiven if there's no exact match. The "
+            "file's line endings are kept. Returns a diff of the change."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File path inside the workspace.",
-                },
-                "old_text": {
-                    "type": "string",
                     "description": (
-                        "Exact existing text to replace (include surrounding "
-                        "context to match uniquely)."
+                        "File to edit, relative to the workspace or absolute."
                     ),
                 },
-                "new_text": {
+                "old_string": {
                     "type": "string",
-                    "description": "Replacement text.",
+                    "description": "Exact text to replace.",
+                },
+                "new_string": {
+                    "type": "string",
+                    "description": "Text to replace it with.",
                 },
                 "replace_all": {
                     "type": "boolean",
-                    "description": "Replace all occurrences (default false).",
+                    "description": "Replace every match of old_string (default false).",
                 },
             },
-            "required": ["path", "old_text", "new_text"],
+            "required": ["path", "old_string", "new_string"],
             "additionalProperties": False,
         },
         handler=lambda args: _run_edit_file(root, args),

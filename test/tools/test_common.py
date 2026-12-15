@@ -11,7 +11,6 @@ from potagent.tools.common import (
     expand_braces,
     matches_glob,
     resolve_in_workspace,
-    truncate_head,
     truncate_tail,
 )
 
@@ -25,19 +24,10 @@ def test_resolve_in_workspace(tmp_path: Path) -> None:
         resolve_in_workspace(root, "../outside.txt")
 
 
-def test_clip_and_truncate_head_and_tail() -> None:
+def test_clip_and_truncate_tail() -> None:
     assert clip_line("abc", limit=5) == "abc"
     clipped = clip_line("abcdef", limit=3)
     assert clipped == "abc ... [truncated 3 chars]"
-
-    assert truncate_head([], max_lines=5, max_bytes=100) == ([], False, 0)
-    kept, trunc, omitted = truncate_head(["a", "b", "c"], max_lines=2, max_bytes=100)
-    assert (kept, trunc, omitted) == (["a", "b"], True, 1)
-
-    kept_b, trunc_b, omitted_b = truncate_head(
-        ["aaaa", "bbbb", "cccc"], max_lines=10, max_bytes=6
-    )
-    assert (kept_b, trunc_b, omitted_b) == (["aaaa"], True, 2)
 
     assert truncate_tail("", max_lines=5, max_bytes=100) == ("", False, 0)
     assert truncate_tail("\n\n", max_lines=5, max_bytes=100) == ("", False, 0)

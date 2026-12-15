@@ -72,7 +72,7 @@ def test_tool_risk_classification_and_read_only_registry(tmp_path: Path) -> None
 
     for blocked, args in (
         ("write_file", '{"path": "a.txt", "content": "hi"}'),
-        ("edit_file", '{"path": "a.txt", "old_text": "a", "new_text": "b"}'),
+        ("edit_file", '{"path": "a.txt", "old_string": "a", "new_string": "b"}'),
         ("run_shell", '{"command": "echo hi"}'),
     ):
         res = ro_reg.execute(blocked, args)
