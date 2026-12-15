@@ -201,6 +201,71 @@ def pad_display(text: str, target_width: int) -> str:
     return text + (" " * pad)
 
 
+def _row_pieces(line: str) -> list[tuple[str, int, int, str]]:
+    """
+    The pieces of a styled row as (text, start, end, colours before it):
+    a character and the columns it covers, or an escape code, which covers
+    none. Zero-width characters are joined to the character before them,
+    so the two are kept or dropped together.
+    """
+    pieces: list[tuple[str, int, int, str]] = []
+    cur = 0
+    active_sgr = ""
+    for token in _TOKEN_RE.split(line):
+        if not token:
+            continue
+        if token.startswith("\x1b["):
+            pieces.append((token, cur, cur, active_sgr))
+            if token.endswith("m"):
+                is_reset = token in ("\x1b[0m", "\x1b[m")
+                active_sgr = "" if is_reset else active_sgr + token
+            continue
+        for ch, width in iter_cells(token):
+            prev = pieces[-1] if pieces else None
+            if width == 0 and prev is not None and prev[2] > prev[1]:
+                pieces[-1] = (prev[0] + ch, prev[1], prev[2], prev[3])
+                continue
+            pieces.append((ch, cur, cur + width, active_sgr))
+            cur += width
+    return pieces
+
+
+def overlay_cells(line: str, col: int, box_line: str, cols: int) -> str:
+    """
+    The styled row line with box_line drawn over it from display column col.
+    The row's own colours carry on after the box, and the result is never
+    wider than cols.
+    """
+    col = max(0, min(col, cols))
+    if "\t" in box_line:
+        box_line = expand_tabs_ansi(box_line)
+    if display_width(box_line) > cols - col:
+        box_line = truncate_display(box_line, cols - col, suffix="")
+    box_end = col + display_width(box_line)
+
+    pieces = _row_pieces(expand_tabs_ansi(line))
+    left: list[str] = []
+    right: list[str] = []
+    for text, start, end, sgr in pieces:
+        # A wide character cut by an edge of the box leaves spaces where its
+        # uncovered half was, never half a character.
+        if start < col:
+            left.append(text if end <= col else " " * (col - start))
+        if start < box_end < end:
+            text = " " * (min(end, cols) - box_end)
+        elif start < box_end or (end > start and end > cols):
+            continue
+        if not right:
+            # Start in the colour the row had where the box ends.
+            right.append(sgr)
+        right.append(text)
+
+    row_w = pieces[-1][2] if pieces else 0
+    if row_w < col:
+        left.append(" " * (col - row_w))
+    return "".join(left) + RESET + box_line + RESET + "".join(right)
+
+
 def _flush_at_last_space(
     buf: list[tuple[str, int, str]],
     last_space: int,

@@ -15,6 +15,7 @@ from potagent.ui.ansi import (
     copy_to_clipboard,
     display_width,
     expand_tabs_ansi,
+    overlay_cells,
     pad_display,
     strip_ansi,
     truncate_display,
@@ -145,3 +146,65 @@ def test_emoji_made_wide_by_a_variation_selector_takes_two_cells() -> None:
     first_row = frame.split("\033[H", 1)[1].split("\n", 1)[0]
     assert display_width(first_row) == 30
     assert strip_ansi(first_row).count(" ") == 2 + (30 - display_width(heading))
+
+
+def test_overlay_cells_replaces_the_columns_under_the_box() -> None:
+    assert overlay_cells("abcdefghij", 3, "XY", 10) == f"abc{RESET}XY{RESET}fghij"
+    # At either end of the row.
+    assert overlay_cells("abcdefghij", 0, "XY", 10) == f"{RESET}XY{RESET}cdefghij"
+    assert overlay_cells("abcdefghij", 8, "XY", 10) == f"abcdefgh{RESET}XY{RESET}"
+
+
+def test_overlay_cells_pads_a_short_row_up_to_the_box() -> None:
+    assert overlay_cells("ab", 4, "XY", 10) == f"ab  {RESET}XY{RESET}"
+    assert overlay_cells("", 2, "XY", 10) == f"  {RESET}XY{RESET}"
+
+
+def test_overlay_cells_continues_the_row_colour_after_the_box() -> None:
+    line = f"{RED}abc{CYAN}defg{RESET}hij"
+    out = overlay_cells(line, 2, "XY", 10)
+    assert out == f"{RED}ab{RESET}XY{RESET}{RED}{CYAN}efg{RESET}hij"
+    assert strip_ansi(out) == "abXYefghij"
+
+    # A colour reset under the box means the rest of the row starts plain.
+    out = overlay_cells(f"{RED}abc{RESET}defg", 2, "XY", 10)
+    assert out == f"{RED}ab{RESET}XY{RESET}efg"
+
+
+def test_overlay_cells_keeps_the_box_styling() -> None:
+    box = f"{CYAN}│ hi │{RESET}"
+    out = overlay_cells("abcdefghij", 2, box, 10)
+    assert out == f"ab{RESET}{box}{RESET}ij"
+    assert display_width(out) == 10
+
+
+def test_overlay_cells_replaces_a_cut_wide_character_with_a_space() -> None:
+    # 界 takes columns 1-2; the box starts at column 2.
+    assert overlay_cells("a界b界c", 2, "XY", 10) == f"a {RESET}XY{RESET}界c"
+    # 界 takes columns 2-3; the box ends at column 2.
+    assert overlay_cells("ab界cd", 0, "XYZ", 10) == f"{RESET}XYZ{RESET} cd"
+
+
+def test_overlay_cells_never_exceeds_cols() -> None:
+    # The box is clipped at the right edge of the screen.
+    out = overlay_cells("abcdefghij", 8, "XYZW", 10)
+    assert strip_ansi(out) == "abcdefghXY"
+    # So is a row that was already too wide, and a wide character that
+    # would cross the edge is dropped.
+    assert strip_ansi(overlay_cells("abcdefghijkl", 2, "XY", 10)) == "abXYefghij"
+    out = overlay_cells("abcdefghi界", 2, "XY", 10)
+    assert strip_ansi(out) == "abXYefghi"
+    assert display_width(out) == 9
+    # Also when the box cuts that character.
+    assert display_width(overlay_cells("abcdefgh界", 0, "X" * 9, 10)) == 10
+
+
+def test_overlay_cells_expands_tabs_first() -> None:
+    assert strip_ansi(overlay_cells("a\tb", 2, "X", 10)) == "a X b"
+
+
+def test_overlay_cells_keeps_zero_width_marks_with_their_cell() -> None:
+    # The accent belongs to the "e" before it.
+    accented = "ae\u0301bcd"
+    assert strip_ansi(overlay_cells(accented, 1, "X", 10)) == "aXbcd"
+    assert strip_ansi(overlay_cells(accented, 2, "X", 10)) == "ae\u0301Xcd"
