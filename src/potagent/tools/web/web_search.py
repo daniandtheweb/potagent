@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import datetime
 import html
 import re
 from html.parser import HTMLParser
-from typing import Any
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
 from potagent.tools.spec import ToolSpec
@@ -86,12 +86,12 @@ class _DDGResultsParser(HTMLParser):
             self._buf.append(data)
 
 
-def parse_ddg_html(raw_html: str, *, max_results: int = 8) -> list[dict[str, str]]:
+def parse_ddg_html(raw_html: str) -> list[dict[str, str]]:
     """Extract search results from DuckDuckGo HTML markup."""
     parser = _DDGResultsParser()
     parser.feed(raw_html)
     parser.close()
-    return parser.results[:max_results]
+    return parser.results
 
 
 def _looks_like_bot_challenge(raw_html: str) -> bool:
@@ -115,12 +115,7 @@ def _format_search_results(query: str, results: list[dict[str, str]]) -> str:
     return "\n".join(lines)
 
 
-def _search_ddg(
-    query: str,
-    *,
-    limit: int,
-    timeout: float,
-) -> list[dict[str, str]]:
+def _search_ddg(query: str, *, timeout: float) -> list[dict[str, str]]:
     ddg_url = f"https://html.duckduckgo.com/html/?{urlencode({'q': query})}"
     # Disguise the request as a regular browser: DuckDuckGo's HTML endpoint
     # refuses (CAPTCHA challenge) requests that don't look like one. Send a
@@ -140,7 +135,7 @@ def _search_ddg(
         },
     )
     html_text = decode_bytes(raw, ct)
-    results = parse_ddg_html(html_text, max_results=limit)
+    results = parse_ddg_html(html_text)
     if not results and _looks_like_bot_challenge(html_text):
         raise ValueError(
             "DuckDuckGo returned a bot/CAPTCHA challenge. Retry later or call "
@@ -149,54 +144,37 @@ def _search_ddg(
     return results
 
 
-def web_search(
-    query: str,
-    *,
-    max_results: int = 8,
-    timeout: float = 15.0,
-) -> str:
-    """Search the web via DuckDuckGo HTML."""
+def web_search(query: str, *, timeout: float = 15.0) -> str:
+    """Search the web via DuckDuckGo HTML: every result of its first page."""
     cleaned_query = query.strip()
     if not cleaned_query:
         raise ValueError("query must not be empty")
-    limit = max(1, min(int(max_results), 20))
-
-    results = _search_ddg(cleaned_query, limit=limit, timeout=timeout)
+    results = _search_ddg(cleaned_query, timeout=timeout)
     return _format_search_results(cleaned_query, results)
-
-
-def _run_web_search(args: dict[str, Any]) -> str:
-    query = str(args.get("query") or "")
-    raw_max = args.get("max_results")
-    max_results = int(raw_max) if raw_max is not None else 8
-    return web_search(
-        query,
-        max_results=max_results,
-    )
 
 
 def make_web_search_tool() -> ToolSpec:
     """Create the web_search tool specification."""
+    # Local models' training data is often old, so they search for past years
+    year = datetime.date.today().year
     return ToolSpec(
         name="web_search",
         description=(
-            "Search the public web without API keys (DuckDuckGo HTML) and "
-            "return result titles, URLs, and snippets."
+            "Search the web with DuckDuckGo and return about 10 results, each with "
+            "its title, URL and snippet. Use web_fetch to read a result. "
+            f"The current year is {year}; use it when searching for recent "
+            "information."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "Search query string.",
-                },
-                "max_results": {
-                    "type": "integer",
-                    "description": "Maximum results to return (1-20, default 8).",
+                    "description": "The search query.",
                 },
             },
             "required": ["query"],
             "additionalProperties": False,
         },
-        handler=_run_web_search,
+        handler=lambda args: web_search(str(args["query"])),
     )

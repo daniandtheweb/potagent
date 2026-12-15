@@ -66,7 +66,7 @@ Inside the TUI, type `/help` for slash commands (`/model`, `/thinking`, `/tree`,
 - **Navigation & search:** `list_dir`, `glob`, `grep` (`ripgrep` fast path with pure-Python fallback)
 - **Files:** `read_file`, `write_file`, `edit_file` (binary guard, CRLF-preserving edits with unified diffs; `read_file` also shows PNG, JPEG, GIF and BMP images to vision models)
 - **Shell:** `run_shell` (interruptible via `Esc`/timeout, tail-truncated live output)
-- **Tasks & web:** `todo_write`, `web_search` (DuckDuckGo HTML), `web_fetch` (HTML-to-Markdown with pagination)
+- **Tasks & web:** `todo_write`, `web_search` (DuckDuckGo HTML), `web_fetch` (HTML-to-Markdown; long pages saved to a file)
 
 Toggle tools interactively with `/tools on|off`, switch to read-only inspection with `/readonly` (or `--read-only`), or start with `--no-tools` / `--no-web`.
 

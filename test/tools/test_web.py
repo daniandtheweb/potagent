@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
 import gzip
 import json
+import tempfile
 import threading
+from collections.abc import Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
@@ -14,7 +17,7 @@ import pytest
 from potagent.tools.registry import build_default_registry
 from potagent.tools.web.html import html_to_main_text, html_to_text
 from potagent.tools.web.http import _gunzip_capped
-from potagent.tools.web.web_fetch import PageCache, web_fetch
+from potagent.tools.web.web_fetch import _request_url, web_fetch
 from potagent.tools.web.web_search import parse_ddg_html, web_search
 
 _ARTICLE_HTML = (
@@ -26,6 +29,12 @@ _ARTICLE_HTML = (
     "<aside>Related posts</aside><footer>Copyright Example</footer>"
     "</body></html>"
 )
+
+
+@pytest.fixture(autouse=True)
+def temp_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the saved pages out of the real temp folder."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
 
 
 class _FixtureHandler(BaseHTTPRequestHandler):
@@ -70,7 +79,7 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             return
 
         if self.path == "/long.txt":
-            body = "\n".join(f"line-{i}" for i in range(1, 451)).encode("utf-8")
+            body = "\n".join(f"line-{i} " + "x" * 40 for i in range(1, 2501)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/plain; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -85,6 +94,53 @@ class _FixtureHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(blob)))
             self.end_headers()
             self.wfile.write(blob)
+            return
+
+        if self.path == "/wide.txt":
+            body = ("short\n" + "x" * 3000 + "\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if self.path == "/next.html":
+            body = (
+                b"<html><head><title>Shop</title>"
+                b'<meta name="description" content="A  shop   page">'
+                b'<script type="application/ld+json">{"@type": "Product"}</script>'
+                b"</head><body><div id='root'></div>"
+                b'<script id="__NEXT_DATA__" type="application/json">'
+                b'{"props": {"name": "Lamp"}}</script>'
+                b'<script type="application/json">{broken</script>'
+                b"</body></html>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if self.path == "/app.html":
+            body = (
+                b"<html><body><div id='root'></div><script>app()</script></body></html>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if self.path == "/formfeed.txt":
+            body = b"one\r\ntwo\x0cstill two\nthree\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
             return
 
         self.send_response(404)
@@ -150,43 +206,125 @@ def test_html_to_text_handles_lists_tables_blocks_and_edge_links() -> None:
     assert "https://same.example" in text
 
 
-def test_web_fetch_html_gzip_json_pagination_and_errors() -> None:
+@contextlib.contextmanager
+def fixture_server() -> Iterator[str]:
+    """The fixture handler on a local port; yields its base URL."""
     server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
-    port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
-        base = f"http://127.0.0.1:{port}"
-
-        html_out = web_fetch(f"{base}/gzip.html")
-        assert "Title: Gzip Page" in html_out
-        assert "# Hello Web" in html_out
-        assert f"[the guide]({base}/docs/intro)" in html_out
-        assert "ignored" not in html_out
-
-        json_out = web_fetch(f"{base}/data.json")
-        assert '"name": "potagent"' in json_out
-        assert '"ok": true' in json_out
-
-        page1 = web_fetch(f"{base}/long.txt")
-        assert "1: line-1" in page1
-        assert "400: line-400" in page1
-        assert "401: line-401" not in page1
-        assert "start_line=401" in page1
-
-        page2 = web_fetch(f"{base}/long.txt", start_line=401)
-        assert "401: line-401" in page2
-        assert "450: line-450" in page2
-        assert "[truncated;" not in page2
-
-        with pytest.raises(ValueError, match="binary"):
-            web_fetch(f"{base}/binary.png")
-
-        with pytest.raises(ValueError, match="http://"):
-            web_fetch("file:///etc/passwd")
+        yield f"http://127.0.0.1:{server.server_address[1]}"
     finally:
         server.shutdown()
         server.server_close()
+
+
+def full_page(out: str) -> Path:
+    """The file a result names as the full page."""
+    return Path(out.rsplit("Full page: ", 1)[1].removesuffix("]"))
+
+
+def test_web_fetch_html_gzip_json_and_errors() -> None:
+    with fixture_server() as base:
+        html_out = web_fetch(f"{base}/gzip.html")
+        assert html_out.splitlines()[:3] == [
+            f"URL: {base}/gzip.html",
+            "Title: Gzip Page",
+            "1: # Hello Web",
+        ]
+        assert f"[the guide]({base}/docs/intro)" in html_out
+        assert "ignored" not in html_out
+        assert "Full page" not in html_out
+
+        json_out = web_fetch(f"{base}/data.json")
+        assert '2:   "name": "potagent",' in json_out
+
+        with pytest.raises(ValueError, match="it is image/png"):
+            web_fetch(f"{base}/binary.png")
+        with pytest.raises(ValueError, match="HTTP 404"):
+            web_fetch(f"{base}/missing")
+        with pytest.raises(ValueError, match="http://"):
+            web_fetch("file:///etc/passwd")
+
+
+def test_a_long_page_is_saved_whole_to_a_file() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/long.txt")
+    lines = out.split("\n")
+    assert lines[1] == f"1: line-1 {'x' * 40}"
+    assert len(out.encode()) < 51 * 1024
+    shown = len(lines) - 2
+    saved = full_page(out)
+    assert lines[-1] == f"[Showing lines 1-{shown} of 2500. Full page: {saved}]"
+    assert saved.read_text().split("\n")[2499] == f"line-2500 {'x' * 40}"
+
+
+def test_a_cut_line_also_points_to_the_file() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/wide.txt")
+    assert f"2: {'x' * 2000} ... [line cut]" in out
+    assert "x" * 3000 in full_page(out).read_text()
+
+
+def test_web_fetch_splits_lines_on_newlines_only() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/formfeed.txt")
+    assert out.split("\n")[1:] == ["1: one", "2: two\x0cstill two", "3: three"]
+
+
+def test_web_fetch_explains_an_empty_script_page() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/app.html")
+    assert out.split("\n")[1:] == [
+        "[No readable text: the page may need JavaScript, or the site blocks "
+        "automated access. Look for another source.]"
+    ]
+
+
+def test_web_fetch_shows_the_data_a_script_page_embeds() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/next.html")
+    assert out.split("\n") == [
+        f"URL: {base}/next.html",
+        "Title: Shop",
+        "[The page has no readable text without JavaScript; this is the "
+        "description and data embedded in its HTML.]",
+        "1: Description: A shop page",
+        "2: ",
+        "3: ## application/ld+json",
+        "4: ",
+        "5: {",
+        '6:   "@type": "Product"',
+        "7: }",
+        "8: ",
+        "9: ## __NEXT_DATA__",
+        "10: ",
+        "11: {",
+        '12:   "props": {',
+        '13:     "name": "Lamp"',
+        "14:   }",
+        "15: }",
+    ]
+
+
+def test_web_fetch_says_when_the_download_was_cut(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("potagent.tools.web.web_fetch.MAX_DOWNLOAD_BYTES", 100)
+    with fixture_server() as base:
+        assert "was downloaded" in web_fetch(f"{base}/long.txt")
+        assert "was downloaded" not in web_fetch(f"{base}/data.json")
+
+
+def test_github_files_are_fetched_raw_and_fragments_dropped() -> None:
+    assert (
+        _request_url("https://github.com/ggml-org/llama.cpp/blob/master/README.md")
+        == "https://raw.githubusercontent.com/ggml-org/llama.cpp/master/README.md"
+    )
+    assert _request_url(" https://example.com/a#part ") == "https://example.com/a"
+    assert _request_url("https://github.com/ggml-org/llama.cpp") == (
+        "https://github.com/ggml-org/llama.cpp"
+    )
 
 
 def test_web_search_ddg_parser_and_captcha(
@@ -205,7 +343,7 @@ def test_web_search_ddg_parser_and_captcha(
         '<div class="result__snippet">Snippet for B.</div></div>'
         "</div>"
     )
-    parsed = parse_ddg_html(ddg_html, max_results=5)
+    parsed = parse_ddg_html(ddg_html)
     assert parsed == [
         {
             "title": "Result A",
@@ -273,84 +411,26 @@ def test_web_tools_forward_arguments(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    search_calls: list[dict[str, Any]] = []
-    fetch_calls: list[dict[str, Any]] = []
+    calls: list[str] = []
 
-    def _fake_search(query: str, *, max_results: int = 8) -> str:
-        search_calls.append({"query": query, "max_results": max_results})
-        return "search-result"
+    def _fake(text: str) -> str:
+        calls.append(text)
+        return "result"
 
-    def _fake_fetch(
-        url: str,
-        *,
-        start_line: int = 1,
-        end_line: int | None = None,
-        pattern: str | None = None,
-        full_page: bool = False,
-        cache: PageCache | None = None,
-    ) -> str:
-        assert isinstance(cache, PageCache)
-        fetch_calls.append(
-            {
-                "url": url,
-                "start_line": start_line,
-                "end_line": end_line,
-                "pattern": pattern,
-                "full_page": full_page,
-            }
-        )
-        return "fetch-result"
-
-    monkeypatch.setattr(
-        "potagent.tools.web.web_search.web_search",
-        _fake_search,
-    )
-    monkeypatch.setattr(
-        "potagent.tools.web.web_fetch.web_fetch",
-        _fake_fetch,
-    )
-
+    monkeypatch.setattr("potagent.tools.web.web_search.web_search", _fake)
+    monkeypatch.setattr("potagent.tools.web.web_fetch.web_fetch", _fake)
     reg = build_default_registry(tmp_path)
 
-    s_res = reg.execute(
-        "web_search",
-        json.dumps({"query": "potagent", "max_results": 5}),
+    assert (
+        reg.execute("web_search", json.dumps({"query": "potagent"})).output == "result"
     )
-    assert not s_res.is_error
-    assert s_res.output == "search-result"
-    assert search_calls == [
-        {
-            "query": "potagent",
-            "max_results": 5,
-        }
-    ]
-
-    f_res = reg.execute(
-        "web_fetch",
-        json.dumps({"url": "https://example.com", "start_line": 10, "end_line": 20}),
+    assert (
+        reg.execute("web_fetch", json.dumps({"url": "https://a.b"})).output == "result"
     )
-    assert not f_res.is_error
-    assert f_res.output == "fetch-result"
-    reg.execute(
-        "web_fetch",
-        json.dumps({"url": "https://example.com", "pattern": "api", "full_page": True}),
+    assert calls == ["potagent", "https://a.b"]
+    assert "The current year is" in next(
+        spec.description for spec in reg.list_tools() if spec.name == "web_search"
     )
-    assert fetch_calls == [
-        {
-            "url": "https://example.com",
-            "start_line": 10,
-            "end_line": 20,
-            "pattern": None,
-            "full_page": False,
-        },
-        {
-            "url": "https://example.com",
-            "start_line": 1,
-            "end_line": None,
-            "pattern": "api",
-            "full_page": True,
-        },
-    ]
 
 
 def test_ddg_redirect_url_is_decoded_exactly_once() -> None:
@@ -461,81 +541,16 @@ def test_html_to_main_text_keeps_main_content_and_falls_back() -> None:
     )
 
 
-def test_web_fetch_main_content_cache_and_pattern_search() -> None:
-    _FixtureHandler.hits.clear()
-    server = ThreadingHTTPServer(("127.0.0.1", 0), _FixtureHandler)
-    port = server.server_address[1]
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        base = f"http://127.0.0.1:{port}"
-        cache = PageCache()
-
-        main_out = web_fetch(f"{base}/article.html", cache=cache)
-        assert "Content: main content only" in main_out
-        assert "1: # Install guide" in main_out
-        assert "Pricing" not in main_out and "Copyright Example" not in main_out
-
-        full_out = web_fetch(f"{base}/article.html", full_page=True, cache=cache)
-        assert "Content: main content only" not in full_out
-        assert "Pricing" in full_out and "Copyright Example" in full_out
-
-        # Pagination and searching reuse the cached page: one download per
-        # (url, full_page) variant, no matter how many follow-up calls.
-        web_fetch(f"{base}/article.html", start_line=5, cache=cache)
-        found = web_fetch(f"{base}/article.html", pattern="RESTART", cache=cache)
-        assert _FixtureHandler.hits["/article.html"] == 2
-        assert "63: Finally, restart the daemon." in found
-        assert "61- Step 30: run the installer command." in found
-        assert "1 matching lines for 'RESTART' in lines 1-63 of 63" in found
-        assert "start_line=N" in found
-
-        # Without a cache every call downloads again.
-        web_fetch(f"{base}/article.html")
-        assert _FixtureHandler.hits["/article.html"] == 3
-
-        # Matches are capped, grouped with "--", and limited to the line range.
-        many = web_fetch(f"{base}/long.txt", pattern=r"line-\d*5$", cache=cache)
-        assert "5: line-5" in many and "4- line-4" in many and "--" in many
-        assert "45 matching lines" in many and "(showing first 40)" in many
-        ranged = web_fetch(
-            f"{base}/long.txt", pattern="line-1", start_line=100, end_line=101
-        )
-        assert "100: line-100" in ranged and "101: line-101" in ranged
-        assert "2 matching lines for 'line-1' in lines 100-101 of 450" in ranged
-
-        # An invalid regex is searched literally; no match is reported plainly.
-        none = web_fetch(f"{base}/long.txt", pattern="line-(", cache=cache)
-        assert "(no lines match 'line-(' in lines 1-450 of 450)" in none
-        assert _FixtureHandler.hits["/long.txt"] == 2
-    finally:
-        server.shutdown()
-        server.server_close()
-
-
-def test_page_cache_expires_and_evicts_oldest() -> None:
-    from potagent.tools.web.web_fetch import _Page
-
-    def page(url: str) -> _Page:
-        return _Page(final_url=url, title="", mime="", lines=("x",), trimmed=False)
-
-    cache = PageCache(max_pages=2, ttl=60.0)
-    cache.put("http://a", False, page("http://a"))
-    cache.put("http://b", False, page("http://b"))
-    assert cache.get("http://a", False) is not None
-    cache.put("http://c", False, page("http://c"))
-    # "b" was least recently used; full_page variants are separate entries.
-    assert cache.get("http://b", False) is None
-    assert cache.get("http://a", False) is not None
-    assert cache.get("http://a", True) is None
-
-    # A redirected page is also reachable by its final URL.
-    cache.put("http://short", False, page("http://long"))
-    assert cache.get("http://long", False) is not None
-
-    expired = PageCache(ttl=-1.0)
-    expired.put("http://a", False, page("http://a"))
-    assert expired.get("http://a", False) is None
+def test_web_fetch_keeps_only_the_main_content() -> None:
+    with fixture_server() as base:
+        out = web_fetch(f"{base}/article.html#step-5")
+    assert out.splitlines()[:3] == [
+        f"URL: {base}/article.html",
+        "Title: Guide",
+        "1: # Install guide",
+    ]
+    assert "Finally, restart the daemon." in out
+    assert "Pricing" not in out and "Copyright Example" not in out
 
 
 def test_html_to_text_formats_inline_code_and_fence_languages() -> None:

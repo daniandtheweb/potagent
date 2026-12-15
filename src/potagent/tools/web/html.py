@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin
@@ -19,6 +20,9 @@ _MIN_MAIN_CHARS = 200
 _HEAD_TAGS = frozenset(
     {"title", "meta", "link", "base", "script", "style", "noscript", "template"}
 )
+# Where pages keep a summary for search engines and link previews
+_DESCRIPTION_NAMES = frozenset({"description", "og:description", "twitter:description"})
+_JSON_TYPES = frozenset({"application/json", "application/ld+json"})
 _HEADING_TAGS = {f"h{i}": i for i in range(1, 7)}
 _INLINE_CODE_TAGS = frozenset({"code", "kbd", "samp", "tt"})
 # Structural tags that cannot sit inside inline code; one of these means the
@@ -453,3 +457,54 @@ def html_to_main_text(raw_html: str, *, base_url: str = "") -> tuple[str, str, b
             return title, text, True
     title, text = html_to_text(raw_html, base_url=base_url)
     return title, text, False
+
+
+class _EmbeddedDataParser(HTMLParser):
+    """Collects the page description and the JSON blocks in <script> tags."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.description = ""
+        self.blocks: list[tuple[str, str]] = []
+        self._block: tuple[str, list[str]] | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attr_map = {k.lower(): (v or "") for k, v in attrs}
+        if tag == "meta" and not self.description:
+            name = (attr_map.get("name") or attr_map.get("property", "")).lower()
+            if name in _DESCRIPTION_NAMES:
+                self.description = " ".join(attr_map.get("content", "").split())
+        elif tag == "script" and attr_map.get("type", "").lower() in _JSON_TYPES:
+            self._block = (attr_map.get("id") or attr_map["type"], [])
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "script" and self._block is not None:
+            label, parts = self._block
+            self.blocks.append((label, "".join(parts)))
+            self._block = None
+
+    def handle_data(self, data: str) -> None:
+        if self._block is not None:
+            self._block[1].append(data)
+
+
+def embedded_data(raw_html: str) -> str:
+    """The description and JSON data a page carries for its scripts, as Markdown.
+
+    Pages built by JavaScript often have no text of their own, but many
+    embed their content as JSON (Next.js's __NEXT_DATA__, schema.org
+    ld+json), and most have a description for search engines.
+    """
+    parser = _EmbeddedDataParser()
+    parser.feed(raw_html)
+    parser.close()
+    parts: list[str] = []
+    if parser.description:
+        parts.append(f"Description: {parser.description}")
+    for label, raw in parser.blocks:
+        try:
+            pretty = json.dumps(json.loads(raw), indent=2, ensure_ascii=False)
+        except json.JSONDecodeError:
+            continue
+        parts.append(f"## {label}\n\n{pretty}")
+    return "\n\n".join(parts)
