@@ -139,6 +139,21 @@ def available_effort_levels(caps: ThinkingCaps | None) -> tuple[str, ...]:
     )
 
 
+def accepted_text(item: CompletionItem) -> str:
+    """The prompt text Tab puts in for a completion.
+
+    A command name that takes arguments gets a trailing space, so the menu
+    goes on to show them.
+    """
+    text = item.insert_text
+    if " " in text:
+        return text
+    for cmd in SLASH_COMMANDS:
+        if cmd.name == text and cmd.args:
+            return f"{text} "
+    return text
+
+
 def _thinking_command_preview(caps: ThinkingCaps) -> tuple[str, str]:
     if caps.supports_thinking is False:
         return "/thinking", "Not supported by active model"

@@ -295,11 +295,11 @@ def test_right_arrow_completes_at_eol_and_moves_cursor_mid_line() -> None:
             clipboard_fn=lambda _t: None,
         )
 
-        # Typing "/mo" and pressing Right at EOL accepts "/model".
+        # Typing "/mo" and pressing Right at EOL accepts "/model ".
         for kind, val in [*keys_from_text("/mo"), ("right", "")]:
             tui._process_key(kind, val, lambda: ("eof", ""), poll_stdin=False)
-        assert tui._prompt.text == "/model"
-        assert tui._prompt.cursor == len("/model")
+        assert tui._prompt.text == "/model "
+        assert tui._prompt.cursor == len("/model ")
 
         # When cursor is not at EOL, Right moves cursor instead of completing;
         # pressing Right again once at EOL accepts the completion.
@@ -310,8 +310,8 @@ def test_right_arrow_completes_at_eol_and_moves_cursor_mid_line() -> None:
         assert tui._prompt.cursor == len("/mo")
 
         tui._process_key("right", "", lambda: ("eof", ""), poll_stdin=False)
-        assert tui._prompt.text == "/model"
-        assert tui._prompt.cursor == len("/model")
+        assert tui._prompt.text == "/model "
+        assert tui._prompt.cursor == len("/model ")
 
 
 def test_esc_hides_completions_until_the_prompt_changes() -> None:
@@ -350,7 +350,9 @@ def test_esc_hides_completions_until_the_prompt_changes() -> None:
         assert items
         assert tui._completion_menu.index == 0
         press("tab")
-        assert tui._prompt.text == items[0].insert_text
+        assert tui._prompt.text == items[0].insert_text + " "
+        # The space after the command name brings up its arguments.
+        assert active_completions(tui)
 
 
 def test_command_menu_is_drawn_over_the_chat_without_moving_it() -> None:

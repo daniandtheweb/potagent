@@ -36,7 +36,7 @@ from potagent.tui import mouse as tui_mouse
 from potagent.tui import sessions as tui_sessions
 from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
-from potagent.tui.completions import CompletionMenu, parse_index
+from potagent.tui.completions import CompletionMenu, accepted_text, parse_index
 from potagent.tui.overlays.base import OverlayBox
 from potagent.tui.overlays.model_picker import open_model_picker
 from potagent.tui.overlays.session_picker import open_session_picker
@@ -550,7 +550,7 @@ class InlineTUI:
         accept_right = kind == "right" and self._prompt.cursor == len(self._prompt.text)
         if kind == "tab" or accept_right:
             chosen = items[menu.selected(items)]
-            self._prompt.set_text(sanitize_prompt_text(chosen.insert_text))
+            self._prompt.set_text(sanitize_prompt_text(accepted_text(chosen)))
             return True
         if kind == "esc":
             menu.dismissed = True
