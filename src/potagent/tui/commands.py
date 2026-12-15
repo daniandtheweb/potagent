@@ -31,6 +31,9 @@ from potagent.ui.ansi import (
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
 
+# Reads the next key as (kind, value), waiting for one
+KeyReader = Callable[[], tuple[str, str]]
+
 
 def format_bool_opt(value: bool | None, default: bool | None = None) -> str:
     """Format an optional tri-state boolean setting for display."""
@@ -98,7 +101,7 @@ def thinking_caps_lines(caps: ThinkingCaps) -> list[str]:
     return lines
 
 
-def _cmd_context(tui: InlineTUI, arg: str) -> None:
+def _cmd_context(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     arg_clean = arg.strip()
     implicit_sys = tui._implicit_system_prompt()
     if not arg_clean or arg_clean.lower() == "full":
@@ -251,7 +254,7 @@ def _set_thinking_effort(
     return False
 
 
-def _cmd_thinking(tui: InlineTUI, arg: str) -> None:
+def _cmd_thinking(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     caps = tui.thinking_caps
     if not arg:
         _show_thinking_status(tui, caps)
@@ -287,7 +290,7 @@ def _cmd_thinking(tui: InlineTUI, arg: str) -> None:
     tui._append_chat(tui._c(YELLOW, thinking_usage_text(caps)), "")
 
 
-def _cmd_help(tui: InlineTUI, _arg: str) -> None:
+def _cmd_help(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
     tui._append_chat(
         tui._c(
             DIM,
@@ -301,7 +304,7 @@ def _cmd_help(tui: InlineTUI, _arg: str) -> None:
     )
 
 
-def _cmd_todo(tui: InlineTUI, arg: str) -> None:
+def _cmd_todo(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     if arg.lower() == "clear":
         with tui._render_lock:
             tui._todos.clear()
@@ -321,9 +324,7 @@ def _cmd_todo(tui: InlineTUI, arg: str) -> None:
     tui._append_chat(*lines)
 
 
-def _cmd_resume(
-    tui: InlineTUI, arg: str, next_key: Callable[[], tuple[str, str]]
-) -> None:
+def _cmd_resume(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if tui._sessions_dir is None:
         tui._append_chat(tui._c(DIM, "Session saving is disabled in this mode."), "")
         return
@@ -340,9 +341,7 @@ def _cmd_resume(
     tui._resume_session_path(target_path)
 
 
-def _cmd_tree(
-    tui: InlineTUI, arg: str, next_key: Callable[[], tuple[str, str]]
-) -> None:
+def _cmd_tree(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if not tui._tree.has_history():
         tui._append_chat(
             tui._c(
@@ -367,7 +366,7 @@ def _cmd_tree(
     tui._navigate_to_tree_node(node_id)
 
 
-def _cmd_config(tui: InlineTUI, _arg: str) -> None:
+def _cmd_config(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
     paths = resolve_paths(workspace=tui.config.workspace)
     t_state = format_bool_opt(tui.config.thinking_enabled)
     user_agents = tui.config.agents_file or paths.agents_file
@@ -403,7 +402,7 @@ def _cmd_config(tui: InlineTUI, _arg: str) -> None:
     tui._append_chat(*cfg_lines)
 
 
-def _cmd_tools(tui: InlineTUI, arg: str) -> None:
+def _cmd_tools(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     sub = arg.lower()
     if sub in ("on", "enable", "true"):
         tui._tools_enabled = True
@@ -431,7 +430,7 @@ def _cmd_tools(tui: InlineTUI, arg: str) -> None:
     tui._append_chat(*lines)
 
 
-def _cmd_readonly(tui: InlineTUI, arg: str) -> None:
+def _cmd_readonly(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     sub = arg.lower()
     if not sub:
         tui._read_only = not tui._read_only
@@ -457,7 +456,7 @@ def _cmd_readonly(tui: InlineTUI, arg: str) -> None:
         )
 
 
-def _cmd_props(tui: InlineTUI, _arg: str) -> None:
+def _cmd_props(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
     if tui.server.mode == "router" and not tui.active_model:
         tui._append_chat(
             tui._c(DIM, "No model selected. Use /model to pick one first."), ""
@@ -493,7 +492,7 @@ def _cmd_props(tui: InlineTUI, _arg: str) -> None:
     tui._append_chat(*lines)
 
 
-def _cmd_unload(tui: InlineTUI, arg: str) -> None:
+def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     if tui.server.mode != "router":
         tui._append_chat(tui._c(DIM, "/unload is only available in router mode."), "")
         return
@@ -516,9 +515,7 @@ def _cmd_unload(tui: InlineTUI, arg: str) -> None:
         tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
 
 
-def _cmd_model(
-    tui: InlineTUI, arg: str, next_key: Callable[[], tuple[str, str]]
-) -> None:
+def _cmd_model(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if tui.server.mode != "router":
         ctx = f" (ctx {tui.n_ctx:,})" if tui.n_ctx else ""
         tui._append_chat(
@@ -546,12 +543,14 @@ def _cmd_model(
     tui._switch_and_load_model(target)
 
 
-_SIMPLE_COMMANDS: dict[str, Callable[[InlineTUI, str], None]] = {
-    "/clear": lambda tui, _arg: tui._start_new_session(),
+# Every handler gets the key reader, so a command can open a picker or a
+# panel that reads keys until it closes.
+_COMMANDS: dict[str, Callable[[InlineTUI, str, KeyReader], None]] = {
+    "/clear": lambda tui, _arg, _next_key: tui._start_new_session(),
+    "/new": lambda tui, _arg, _next_key: tui._start_new_session(),
     "/context": _cmd_context,
     "/help": _cmd_help,
     "/todo": _cmd_todo,
-    "/new": lambda tui, _arg: tui._start_new_session(),
     "/thinking": _cmd_thinking,
     "/think": _cmd_thinking,
     "/config": _cmd_config,
@@ -560,11 +559,6 @@ _SIMPLE_COMMANDS: dict[str, Callable[[InlineTUI, str], None]] = {
     "/read-only": _cmd_readonly,
     "/props": _cmd_props,
     "/unload": _cmd_unload,
-}
-
-_PICKER_COMMANDS: dict[
-    str, Callable[[InlineTUI, str, Callable[[], tuple[str, str]]], None]
-] = {
     "/resume": _cmd_resume,
     "/sessions": _cmd_resume,
     "/tree": _cmd_tree,
@@ -575,7 +569,7 @@ _PICKER_COMMANDS: dict[
 def handle_slash(
     tui: InlineTUI,
     line: str,
-    next_key: Callable[[], tuple[str, str]],
+    next_key: KeyReader,
     *,
     poll_stdin: bool = False,
 ) -> bool:
@@ -589,11 +583,8 @@ def handle_slash(
     if cmd == "/compact":
         tui._run_compact(focus=arg, poll_stdin=poll_stdin)
         return True
-    if (simple_handler := _SIMPLE_COMMANDS.get(cmd)) is not None:
-        simple_handler(tui, arg)
-        return True
-    if (picker_handler := _PICKER_COMMANDS.get(cmd)) is not None:
-        picker_handler(tui, arg, next_key)
+    if (handler := _COMMANDS.get(cmd)) is not None:
+        handler(tui, arg, next_key)
         return True
 
     tui._append_chat(tui._c(DIM, f"Unknown command {cmd!r}. Type /help."), "")
