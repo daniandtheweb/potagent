@@ -1,123 +1,19 @@
-"""Pickers over the chat and asynchronous model switching."""
+"""Loading a router model in the background, and giving up on it with Esc."""
 
 from __future__ import annotations
 
 import threading
 import time
-from collections.abc import Callable
 from typing import TYPE_CHECKING
 
 from potagent.providers.llamacpp.thinking import merge_thinking_defaults
 from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
-from potagent.sessions import list_sessions
 from potagent.tui.completions import available_effort_levels
-from potagent.tui.overlays.base import PickerOverlay, run_overlay
 from potagent.ui.ansi import DIM, GREEN, RED, YELLOW
-from potagent.ui.pickers import (
-    ModelPickerState,
-    SessionPickerState,
-    TreePickerState,
-    render_model_picker,
-    render_session_picker,
-    render_tree_picker,
-)
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
-
-
-def open_model_picker(tui: InlineTUI, next_key: Callable[[], tuple[str, str]]) -> None:
-    """Fetch router models and open an interactive model picker."""
-    try:
-        tui.models = tui._server_call(tui.client.list_models, note="Fetching models...")
-    except LlamaError as exc:
-        tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
-        return
-
-    if not tui.models:
-        tui._append_chat(tui._c(YELLOW, "No models reported by server."), "")
-        return
-
-    picker = ModelPickerState(
-        tui.models,
-        active_model=tui.active_model,
-        server_label=tui.server.display_label,
-    )
-    box = PickerOverlay(picker, render_model_picker, max_visible=10)
-    if run_overlay(tui, box, next_key):
-        selected = picker.selected_id()
-        if selected is not None:
-            tui._switch_and_load_model(selected)
-
-
-def open_tree_picker(tui: InlineTUI, next_key: Callable[[], tuple[str, str]]) -> None:
-    """Open the conversation-tree branch picker."""
-    rows_list = tui._tree.flatten()
-    if len(rows_list) <= 1:
-        tui._append_chat(
-            tui._c(
-                DIM,
-                "No conversation history yet. Send a message to start the tree.",
-            ),
-            "",
-        )
-        return
-
-    picker = TreePickerState(rows_list)
-    if run_overlay(tui, PickerOverlay(picker, render_tree_picker), next_key):
-        selected = picker.selected_id()
-        if selected is not None:
-            tui._navigate_to_tree_node(selected)
-
-
-def open_session_picker(
-    tui: InlineTUI, next_key: Callable[[], tuple[str, str]]
-) -> None:
-    """Open the saved-session picker with workspace/all-workspace toggling."""
-    if tui._sessions_dir is None:
-        tui._append_chat(tui._c(DIM, "Session saving is disabled in this mode."), "")
-        return
-
-    all_ws = False
-    sessions = list_sessions(
-        tui._sessions_dir, workspace=tui.config.workspace, all_workspaces=False
-    )
-    if not sessions:
-        all_ws_list = list_sessions(tui._sessions_dir, all_workspaces=True)
-        if not all_ws_list:
-            tui._append_chat(tui._c(DIM, "No saved sessions yet."), "")
-            return
-        sessions = all_ws_list
-        all_ws = True
-
-    active_id = (
-        tui._session.session_id
-        if tui._session is not None and tui._session.saved
-        else None
-    )
-    picker = SessionPickerState(
-        sessions,
-        active_session_id=active_id,
-        all_workspaces=all_ws,
-    )
-
-    def _toggle_scope() -> None:
-        nonlocal all_ws
-        assert tui._sessions_dir is not None
-        all_ws = not all_ws
-        refreshed = list_sessions(
-            tui._sessions_dir,
-            workspace=tui.config.workspace,
-            all_workspaces=all_ws,
-        )
-        picker.set_sessions(refreshed, all_workspaces=all_ws)
-
-    box = PickerOverlay(picker, render_session_picker, on_tab=_toggle_scope)
-    if run_overlay(tui, box, next_key):
-        selected = picker.selected_session()
-        if selected is not None:
-            tui._resume_session_path(selected.path)
 
 
 def _apply_model_load_error(

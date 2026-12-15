@@ -20,10 +20,13 @@ from potagent.tui.overlays.base import KeyReader
 from potagent.tui.overlays.config import show_config
 from potagent.tui.overlays.context import show_context, show_message, show_summary
 from potagent.tui.overlays.help import show_help
+from potagent.tui.overlays.model_picker import open_model_picker
 from potagent.tui.overlays.props import show_props
+from potagent.tui.overlays.session_picker import open_session_picker
 from potagent.tui.overlays.thinking import show_thinking, thinking_usage_text
 from potagent.tui.overlays.todo import show_todo
 from potagent.tui.overlays.tools import show_tools
+from potagent.tui.overlays.tree_picker import open_tree_picker
 from potagent.ui.ansi import DIM, RED, YELLOW
 
 if TYPE_CHECKING:
@@ -177,7 +180,7 @@ def _cmd_resume(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         tui._append_chat(tui._c(DIM, "Session saving is disabled in this mode."), "")
         return
     if not arg:
-        tui._open_session_picker(next_key)
+        open_session_picker(tui, next_key)
         return
     try:
         target_path = resolve_session_path(
@@ -200,7 +203,7 @@ def _cmd_tree(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         )
         return
     if not arg:
-        tui._open_tree_picker(next_key)
+        open_tree_picker(tui, next_key)
         return
     raw_id = arg.lstrip("#").strip()
     parsed_id = parse_index(raw_id)
@@ -281,7 +284,7 @@ def _cmd_model(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         )
         return
     if not arg:
-        tui._open_model_picker(next_key)
+        open_model_picker(tui, next_key)
         return
     try:
         tui.models = tui._server_call(tui.client.list_models, note="Fetching models...")

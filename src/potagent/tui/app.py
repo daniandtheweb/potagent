@@ -31,13 +31,15 @@ from potagent.tools.spec import TodoItem
 from potagent.tree import ChatEntry, ConversationTree
 from potagent.tui import attachments as tui_attachments
 from potagent.tui import commands as tui_commands
+from potagent.tui import model_loading
 from potagent.tui import mouse as tui_mouse
-from potagent.tui import pickers as tui_pickers
 from potagent.tui import sessions as tui_sessions
 from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
 from potagent.tui.completions import CompletionMenu, parse_index
 from potagent.tui.overlays.base import OverlayBox
+from potagent.tui.overlays.model_picker import open_model_picker
+from potagent.tui.overlays.session_picker import open_session_picker
 from potagent.ui.ansi import (
     DIM,
     RESET,
@@ -415,20 +417,11 @@ class InlineTUI:
     def _navigate_to_tree_node(self, node_id: int) -> None:
         tui_sessions.navigate_to_tree_node(self, node_id)
 
-    def _open_model_picker(self, next_key: Callable[[], tuple[str, str]]) -> None:
-        tui_pickers.open_model_picker(self, next_key)
-
-    def _open_tree_picker(self, next_key: Callable[[], tuple[str, str]]) -> None:
-        tui_pickers.open_tree_picker(self, next_key)
-
-    def _open_session_picker(self, next_key: Callable[[], tuple[str, str]]) -> None:
-        tui_pickers.open_session_picker(self, next_key)
-
     def _server_call(self, fn: Callable[[], Any], *, note: str) -> Any:
         return tui_streaming.run_server_call(self, fn, note=note)
 
     def _switch_and_load_model(self, target_id: str) -> None:
-        tui_pickers.switch_and_load_model(self, target_id)
+        model_loading.switch_and_load_model(self, target_id)
 
     def _handle_slash(
         self,
@@ -614,7 +607,7 @@ class InlineTUI:
             return True
         if self.server.mode == "router" and self.active_model is None:
             self._append_chat(self._c(YELLOW, "Select a model first with /model."), "")
-            self._open_model_picker(next_key)
+            open_model_picker(self, next_key)
             return True
         self._run_stream_turn(submitted, poll_stdin=poll_stdin)
         return True
@@ -701,7 +694,7 @@ class InlineTUI:
             return True
 
         if kind == "esc" and self._loading_model is not None:
-            tui_pickers.cancel_model_load(self)
+            model_loading.cancel_model_load(self)
             return True
 
         if kind == "enter":
@@ -723,9 +716,9 @@ class InlineTUI:
         if self._open_resume_on_start:
             self._open_resume_on_start = False
             if self._sessions_dir is not None:
-                self._open_session_picker(next_key)
+                open_session_picker(self, next_key)
         if self.server.mode == "router" and self.active_model is None:
-            self._open_model_picker(next_key)
+            open_model_picker(self, next_key)
 
         while True:
             self._drain_pending_prompts(poll_stdin=poll_stdin)
