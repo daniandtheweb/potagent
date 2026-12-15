@@ -37,13 +37,14 @@ from potagent.tui import sessions as tui_sessions
 from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
 from potagent.tui.completions import CompletionMenu, parse_index
-from potagent.tui.overlay import OverlayBox
+from potagent.tui.overlay import PANEL_BLOCK_ID, InfoPanel, OverlayBox, run_overlay
 from potagent.ui.ansi import (
     DIM,
     RESET,
     YELLOW,
     copy_to_clipboard,
     read_clipboard_image,
+    strip_ansi,
     truncate_display,
 )
 from potagent.ui.banner import render_banner, render_duomo_vecchio_icon
@@ -294,6 +295,21 @@ class InlineTUI:
         )
         self._chat_entries.append(entry)
         return entry
+
+    def _show_panel(
+        self, title: str, body: str, next_key: Callable[[], tuple[str, str]]
+    ) -> None:
+        """Show body in a scrollable panel over the chat until it is closed."""
+        self._code_contents[PANEL_BLOCK_ID] = strip_ansi(body)
+        panel = InfoPanel(
+            title,
+            body,
+            copied=lambda: self._is_block_copied(PANEL_BLOCK_ID, self._clock_fn()),
+        )
+        try:
+            run_overlay(self, panel, next_key)
+        finally:
+            self._code_contents.pop(PANEL_BLOCK_ID, None)
 
     def _is_block_copied(self, bid: str, now: float) -> bool:
         return self._copied_code_id == bid and now < self._copied_code_until

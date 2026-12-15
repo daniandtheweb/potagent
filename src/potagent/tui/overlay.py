@@ -10,12 +10,15 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Protocol
 
 from potagent.ui.ansi import display_width
+from potagent.ui.panels import render_info_panel
 from potagent.ui.screen import Overlay, place_overlay
 from potagent.ui.selection import RowMeta
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
 
+# The copy button of an info panel copies tui._code_contents[PANEL_BLOCK_ID].
+PANEL_BLOCK_ID = "panel"
 MAX_BOX_WIDTH = 100
 # Room left around the box, so the chat still shows on every side
 BOX_MARGIN_COLS = 2
@@ -100,3 +103,59 @@ def run_overlay(
             # A selection made in the box would otherwise stay on the chat.
             tui._selection = None
             tui._selecting = False
+
+
+class InfoPanel:
+    """
+    Text in a scrollable box over the chat, such as the output of /config.
+    Esc, q and Enter close it. copied tells whether its [ Copy ] button was
+    just clicked.
+    """
+
+    def __init__(
+        self, title: str, body: str, *, copied: Callable[[], bool] = lambda: False
+    ) -> None:
+        self.title = title
+        self.body = body
+        self.offset = 0
+        self._copied = copied
+        # Known once the panel is drawn: how far it scrolls, and how many
+        # rows a page is (the rows shown, less one to keep for context).
+        self._max_scroll = 0
+        self._page = 1
+
+    def render(
+        self, width: int, height: int, use_color: bool
+    ) -> tuple[list[str], list[RowMeta], tuple[int, int] | None]:
+        lines, metas, self.offset, self._max_scroll = render_info_panel(
+            self.title,
+            self.body,
+            width=width,
+            height=height,
+            scroll_offset=self.offset,
+            copied=self._copied(),
+            use_color=use_color,
+            block_id=PANEL_BLOCK_ID,
+        )
+        self._page = max(1, len(lines) - 3)
+        return lines, metas, None
+
+    def handle_key(self, kind: str, val: str) -> bool | None:
+        if kind in ("esc", "enter") or (kind == "char" and val == "q"):
+            return False
+        if kind == "home":
+            self.offset = 0
+        elif kind == "end":
+            self.offset = self._max_scroll
+        else:
+            steps = {
+                "up": -1,
+                "down": 1,
+                "page_up": -self._page,
+                "page_down": self._page,
+            }
+            self.scroll(steps.get(kind, 0))
+        return None
+
+    def scroll(self, delta: int) -> None:
+        self.offset = max(0, min(self.offset + delta, self._max_scroll))

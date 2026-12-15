@@ -7,8 +7,11 @@ from potagent.ui.ansi import (
     strip_ansi,
 )
 from potagent.ui.panels import (
+    INFO_PANEL_HINT,
+    INFO_PANEL_MIN_WIDTH,
     render_code_block,
     render_context_panel,
+    render_info_panel,
     render_tool_block,
 )
 
@@ -246,3 +249,49 @@ def test_collapsed_tool_block_skips_building_body(monkeypatch: object) -> None:
     assert offset == 0 and max_scroll == 0
     assert copy_txt == ""
     assert metas[0].tool_toggle_span is not None
+
+
+def test_info_panel_fits_a_short_body() -> None:
+    lines, metas, offset, max_scroll = render_info_panel(
+        "Config", "model: a\nctx: 4096", width=96, height=20, use_color=False
+    )
+    assert (offset, max_scroll) == (0, 0)
+    assert lines[0].startswith("╭─ Config ─")
+    assert lines[1] == f"│ {'model: a':<{INFO_PANEL_MIN_WIDTH - 4}} │"
+    assert INFO_PANEL_HINT in lines[-1]
+    # As narrow as the bottom border allows, and as tall as the text.
+    assert len(lines) == 4
+    assert all(display_width(line) == INFO_PANEL_MIN_WIDTH for line in lines)
+
+    # Only the text can be selected; the copy button sits on the bottom border.
+    assert (metas[0].min_col, metas[0].max_col) == (1, 0)
+    assert (metas[1].min_col, metas[1].max_col) == (2, INFO_PANEL_MIN_WIDTH - 3)
+    assert (metas[-1].min_col, metas[-1].max_col) == (1, 0)
+    assert metas[-1].copy_span is not None
+    lo, hi = metas[-1].copy_span
+    assert lines[-1][lo : hi + 1] == "[ Copy ]"
+
+
+def test_info_panel_wraps_and_scrolls_a_long_body() -> None:
+    body = "\n".join(f"row {i}" for i in range(50)) + "\n" + "word " * 20
+    lines, _metas, offset, max_scroll = render_info_panel(
+        "Props", body, width=60, height=12, scroll_offset=999, use_color=True
+    )
+    assert len(lines) == 12
+    assert all(display_width(line) == 60 for line in lines)
+    # The long line wrapped to two rows, so there are 52 rows of text.
+    assert max_scroll == 42
+    assert offset == 42
+    assert "43-52/52" in strip_ansi(lines[0])
+    assert strip_ansi(lines[-2]).startswith("│ word")
+
+
+def test_info_panel_drops_the_hint_when_narrow() -> None:
+    lines, metas, _, _ = render_info_panel(
+        "Tools", "x", width=30, height=10, copied=True, use_color=False
+    )
+    assert all(display_width(line) == 30 for line in lines)
+    assert "Esc" not in lines[-1]
+    assert metas[-1].copy_span is not None
+    lo, hi = metas[-1].copy_span
+    assert lines[-1][lo : hi + 1] == "[ Copied! ]"

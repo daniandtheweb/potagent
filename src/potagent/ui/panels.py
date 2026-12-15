@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 
 from potagent.tools.formatting import (
     format_tool_args_lines,
@@ -43,9 +44,15 @@ def _render_copy_bottom(
     copied: bool,
     use_color: bool,
     block_id: str,
+    pad_left: int = CHAT_LEFT_PAD,
+    hint: str = "",
 ) -> tuple[str, RowMeta]:
-    pad_left = " " * CHAT_LEFT_PAD
+    """
+    The bottom border of a box with a [ Copy ] button on the right, and the
+    hint dimmed on the left when there is room for it.
+    """
     border_c = GRAY if use_color else ""
+    dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
     btn_plain = "[ Copied! ]" if copied else "[ Copy ]"
     if use_color:
@@ -54,14 +61,22 @@ def _render_copy_bottom(
     else:
         btn_styled = btn_plain
 
-    fill_bot = max(0, box_w - 5 - len(btn_plain))
+    # "╰" + fill + " " + button + " ─╯", with "─" + hint after the corner
+    hint_w = display_width(hint)
+    if hint and box_w - 6 - hint_w - len(btn_plain) >= 1:
+        corner = f"{border_c}╰─{rst}{dim_c}{hint}{rst}{border_c}"
+        corner_w = 2 + hint_w
+    else:
+        corner = f"{border_c}╰"
+        corner_w = 1
+    fill_bot = max(0, box_w - corner_w - 4 - len(btn_plain))
     bottom = (
-        f"{pad_left}{border_c}╰{'─' * fill_bot} {rst}{btn_styled}{border_c} ─╯{rst}"
+        f"{' ' * pad_left}{corner}{'─' * fill_bot} {rst}{btn_styled}{border_c} ─╯{rst}"
     )
-    btn_start = CHAT_LEFT_PAD + 1 + fill_bot + 1
+    btn_start = pad_left + corner_w + fill_bot + 1
     btn_end = btn_start + len(btn_plain) - 1
     meta = RowMeta(
-        min_col=CHAT_LEFT_PAD,
+        min_col=pad_left,
         code_block_id=block_id,
         copy_span=(btn_start, btn_end),
     )
@@ -109,9 +124,11 @@ def _render_scroll_box(
     block_id: str,
     follow_tail: bool,
     build_header: Callable[[int, str], tuple[str, tuple[int, int] | None]],
+    pad_left: int = CHAT_LEFT_PAD,
+    hint: str = "",
 ) -> tuple[list[str], list[RowMeta], int, int]:
     """Box the rows that fit, rows being already wrapped to the box."""
-    pad_left = " " * CHAT_LEFT_PAD
+    pad = " " * pad_left
     inner_w = box_w - 4
     border_c = GRAY if use_color else ""
     rst = RESET if use_color else ""
@@ -128,22 +145,27 @@ def _render_scroll_box(
     lines: list[str] = [top]
     metas: list[RowMeta] = [
         RowMeta(
-            min_col=CHAT_LEFT_PAD,
+            min_col=pad_left,
             code_block_id=block_id,
             tool_toggle_span=toggle_span,
         )
     ]
 
-    body_min = CHAT_LEFT_PAD + 2
-    body_max = CHAT_LEFT_PAD + box_w - 3
+    body_min = pad_left + 2
+    body_max = pad_left + box_w - 3
     body_meta = RowMeta(min_col=body_min, max_col=body_max, code_block_id=block_id)
     for row in visible:
         padded = pad_display(row, inner_w)
-        lines.append(f"{pad_left}{border_c}│{rst} {padded} {border_c}│{rst}")
+        lines.append(f"{pad}{border_c}│{rst} {padded} {border_c}│{rst}")
         metas.append(body_meta)
 
     bottom, bottom_meta = _render_copy_bottom(
-        box_w, copied=copied, use_color=use_color, block_id=block_id
+        box_w,
+        copied=copied,
+        use_color=use_color,
+        block_id=block_id,
+        pad_left=pad_left,
+        hint=hint,
     )
     lines.append(bottom)
     metas.append(bottom_meta)
@@ -502,3 +524,66 @@ def render_context_panel(
         build_header=_build_header,
     )
     return lines, metas, offset, max_scroll, copy_text
+
+
+INFO_PANEL_HINT = " Esc close · ↑↓ PgUp PgDn scroll "
+# Wide enough for the hint and the copy button on the bottom border
+INFO_PANEL_MIN_WIDTH = display_width(INFO_PANEL_HINT) + len("[ Copied! ]") + 7
+
+
+@functools.lru_cache(maxsize=_WRAPPED_BODIES)
+def _wrap_info_body(body: str, inner_w: int) -> tuple[str, ...]:
+    return tuple(wrap_ansi_lines(body.split("\n"), inner_w))
+
+
+def render_info_panel(
+    title: str,
+    body: str,
+    *,
+    width: int,
+    height: int,
+    scroll_offset: int = 0,
+    copied: bool = False,
+    use_color: bool = True,
+    block_id: str = "",
+) -> tuple[list[str], list[RowMeta], int, int]:
+    """
+    A box with a title and some text, drawn over the chat: (lines, metas,
+    scroll offset, max scroll). It is as wide as its longest line, within
+    width, and as tall as its text, within height. Metas use the box's own
+    columns, and only the text can be selected.
+    """
+    title_c = f"{CYAN}{BOLD}" if use_color else ""
+    rst = RESET if use_color else ""
+    widest = max((display_width(line) for line in body.split("\n")), default=0)
+    box_w = min(width, max(INFO_PANEL_MIN_WIDTH, widest + 4))
+
+    def _build_header(bw: int, range_lbl: str) -> tuple[str, None]:
+        title_vis = truncate_display(f" {title} ", max(1, bw - 4 - len(range_lbl)))
+        top = box_top(
+            f"{title_c}{title_vis}{rst}",
+            bw,
+            label=range_lbl,
+            pad_left=0,
+            use_color=use_color,
+        )
+        return top, None
+
+    lines, metas, offset, max_scroll = _render_scroll_box(
+        rows=_wrap_info_body(body, max(1, box_w - 4)),
+        box_w=box_w,
+        scroll_offset=scroll_offset,
+        # The borders take two of the rows.
+        max_height=height - 2,
+        copied=copied,
+        use_color=use_color,
+        block_id=block_id,
+        follow_tail=False,
+        build_header=_build_header,
+        pad_left=0,
+        hint=INFO_PANEL_HINT,
+    )
+    # Selecting on a border row would run on into the chat beside the box.
+    metas[0] = replace(metas[0], min_col=1, max_col=0)
+    metas[-1] = replace(metas[-1], min_col=1, max_col=0)
+    return lines, metas, offset, max_scroll

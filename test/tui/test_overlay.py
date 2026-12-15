@@ -11,7 +11,7 @@ import pytest
 from potagent.config import Config
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.tui.app import InlineTUI
-from potagent.tui.overlay import run_overlay
+from potagent.tui.overlay import PANEL_BLOCK_ID, InfoPanel, run_overlay
 from potagent.ui.screen import HIDE_CURSOR, SHOW_CURSOR
 from potagent.ui.selection import RowMeta
 from test.providers.llamacpp.test_client import _mock_server
@@ -184,3 +184,56 @@ def test_drag_inside_the_box_copies_only_the_box_text() -> None:
         assert [text.rstrip() for text in copied] == ["box"]
         assert tui._scroll_offset == 0
         assert tui._select_anchor is None
+
+
+def test_info_panel_keys_scroll_and_close() -> None:
+    panel = InfoPanel("Props", "\n".join(f"row {i}" for i in range(50)))
+    lines, _metas, cursor = panel.render(60, 12, False)
+    assert cursor is None
+    assert len(lines) == 12
+
+    def press(kind: str, val: str = "") -> int:
+        assert panel.handle_key(kind, val) is None
+        panel.render(60, 12, False)
+        return panel.offset
+
+    # Ten rows show, so a page is nine rows.
+    assert press("down") == 1
+    assert press("page_down") == 10
+    assert press("end") == 40
+    assert press("down") == 40
+    assert press("page_up") == 31
+    assert press("home") == 0
+    assert press("up") == 0
+    panel.scroll(3)
+    assert panel.offset == 3
+    assert press("char", "x") == 3
+
+    for kind, val in (("esc", ""), ("enter", ""), ("char", "q")):
+        assert panel.handle_key(kind, val) is False
+
+
+def test_show_panel_copies_its_text_and_leaves_the_chat_alone() -> None:
+    with _mock_server("router") as (url, _state):
+        copied: list[str] = []
+        tui = _make_tui(url, copied)
+        entries_before = len(tui._chat_entries)
+        body = "\033[36mmodel\033[0m: model-a\nctx: 32768"
+        seen: list[list[str]] = []
+
+        def next_key() -> tuple[str, str]:
+            seen.append(list(tui._last_frame_plain))
+            if len(seen) == 1:
+                assert PANEL_BLOCK_ID in tui._code_contents
+                row = next(i for i, r in enumerate(seen[0]) if "[ Copy ]" in r)
+                col = seen[0][row].index("[ Copy ]")
+                return ("mouse", f"<0;{col + 1};{row + 1}M")
+            return ("esc", "")
+
+        tui._show_panel("Config", body, next_key)
+        assert any("model: model-a" in row for row in seen[0])
+        assert any("[ Copied! ]" in row for row in seen[1])
+        assert copied == ["model: model-a\nctx: 32768"]
+        assert PANEL_BLOCK_ID not in tui._code_contents
+        assert len(tui._chat_entries) == entries_before
+        assert tui._overlay is None
