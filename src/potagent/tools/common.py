@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import re
 from pathlib import Path
+from typing import Any
 
 MAX_LINE_CHARS = 2_000
 SHELL_MAX_LINES = 400
@@ -13,6 +14,8 @@ DIFF_MAX_LINES = 120
 DIFF_MAX_BYTES = 8_000
 SEARCH_MAX_BYTES = 16_000
 SHELL_STREAM_CAP_BYTES = 512_000
+# Far more alternatives than a real "{a,b}" glob needs
+MAX_BRACE_PATTERNS = 1_000
 
 DEFAULT_IGNORE_DIRS = frozenset(
     {
@@ -29,6 +32,20 @@ DEFAULT_IGNORE_DIRS = frozenset(
         ".tox",
     }
 )
+
+
+def positive_int_arg(args: dict[str, Any], name: str) -> int | None:
+    """An optional integer argument that must be 1 or more."""
+    raw = args.get(name)
+    if raw is None:
+        return None
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from None
+    if value < 1:
+        raise ValueError(f"{name} must be a positive integer, got {value}")
+    return value
 
 
 def resolve_in_workspace(workspace_root: Path, raw_path: str) -> Path:
@@ -171,8 +188,60 @@ def _translate_glob_segment(seg: str) -> str:
     return "".join(out)
 
 
+def _split_options(group: str) -> list[str]:
+    """The options of a brace group's inside, split at its own commas only."""
+    options: list[str] = []
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(group):
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            options.append(group[start:idx])
+            start = idx + 1
+    options.append(group[start:])
+    return options
+
+
 @functools.lru_cache(maxsize=256)
-def _compile_glob(pat: str) -> re.Pattern[str] | None:
+def expand_braces(pattern: str) -> tuple[str, ...]:
+    """Every pattern that the "{a,b}" groups in pattern stand for.
+
+    "*.{ts,tsx}" stands for "*.ts" and "*.tsx", and groups can nest. A "{"
+    without a matching "}" is an error, as it is for ripgrep, so a pattern
+    works the same with or without rg.
+    """
+    depth = 0
+    start = 0
+    for idx, ch in enumerate(pattern):
+        if ch == "{":
+            if depth == 0:
+                start = idx
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0:
+                head, tail = pattern[:start], pattern[idx + 1 :]
+                expanded = [
+                    full
+                    for option in _split_options(pattern[start + 1 : idx])
+                    for full in expand_braces(head + option + tail)
+                ]
+                # Stops a pattern like "{a,b}{a,b}..." from blowing up
+                if len(expanded) > MAX_BRACE_PATTERNS:
+                    raise ValueError(
+                        f"Glob {pattern!r} has too many {{a,b}} combinations"
+                    )
+                return tuple(expanded)
+    if depth:
+        raise ValueError(f"Glob {pattern!r} has a '{{' without a matching '}}'")
+    return (pattern,)
+
+
+@functools.lru_cache(maxsize=256)
+def _compile_glob(pat: str, ignore_case: bool) -> re.Pattern[str] | None:
     segments = [seg for seg in pat.split("/") if seg]
     if not segments:
         return None
@@ -190,17 +259,19 @@ def _compile_glob(pat: str) -> re.Pattern[str] | None:
             parts.append(".*" if idx == last else "(?:[^/]+/)*")
         else:
             parts.append(_translate_glob_segment(seg) + ("" if idx == last else "/"))
+    flags = re.DOTALL | (re.IGNORECASE if ignore_case else 0)
     try:
-        return re.compile("".join(parts), re.DOTALL)
+        return re.compile("".join(parts), flags)
     except re.error:
-        return re.compile(re.escape(pat))
+        return re.compile(re.escape(pat), flags)
 
 
-def matches_glob(rel_posix: str, pattern: str) -> bool:
+def matches_glob(rel_posix: str, pattern: str, *, ignore_case: bool = False) -> bool:
     """Match a workspace-relative POSIX path against a glob pattern.
 
     "*" and "?" stay within one path segment, "**" spans zero or more
-    directories, and a pattern without "/" matches the file name at any depth.
+    directories, a pattern without "/" matches the file name at any depth,
+    and "{a,b}" matches either option.
     """
     pat = pattern.replace("\\", "/")
     # Drop leading "./" segments and slashes only; a plain lstrip("./") would
@@ -208,7 +279,8 @@ def matches_glob(rel_posix: str, pattern: str) -> bool:
     while pat.startswith("./"):
         pat = pat[2:]
     pat = pat.lstrip("/")
-    regex = _compile_glob(pat)
-    if regex is None:
-        return True
-    return regex.fullmatch(rel_posix) is not None
+    for option in expand_braces(pat):
+        regex = _compile_glob(option, ignore_case)
+        if regex is None or regex.fullmatch(rel_posix) is not None:
+            return True
+    return False

@@ -14,6 +14,7 @@ from potagent.images import (
     sniff_image_mime,
     sniff_unsupported_media,
 )
+from potagent.tools.common import positive_int_arg
 from potagent.tools.paths import display_path, missing_path_message, resolve_path
 from potagent.tools.spec import ToolExecutionResult, ToolSpec
 
@@ -39,20 +40,6 @@ def _format_size(n_bytes: int) -> str:
     if n_bytes < 1024 * 1024:
         return f"{n_bytes // 1024} KB"
     return f"{n_bytes / (1024 * 1024):.1f} MB"
-
-
-def _positive_int(args: dict[str, Any], name: str) -> int | None:
-    """An optional integer argument that must be 1 or more."""
-    raw = args.get(name)
-    if raw is None:
-        return None
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from None
-    if value < 1:
-        raise ValueError(f"{name} must be a positive integer, got {value}")
-    return value
 
 
 def _lines(fh: BinaryIO) -> Iterator[tuple[bytes, int]]:
@@ -179,8 +166,8 @@ def _read_text(fh: BinaryIO, shown: str, offset: int, limit: int) -> str:
 
 def _run_read_file(root: Path, args: dict[str, Any]) -> str | ToolExecutionResult:
     raw_path = str(args["path"])
-    offset = _positive_int(args, "offset") or 1
-    limit = min(_positive_int(args, "limit") or MAX_LINES, MAX_LINES)
+    offset = positive_int_arg(args, "offset") or 1
+    limit = min(positive_int_arg(args, "limit") or MAX_LINES, MAX_LINES)
 
     target = resolve_path(root, raw_path)
     shown = display_path(root, target)
