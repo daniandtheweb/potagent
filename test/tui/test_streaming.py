@@ -476,6 +476,7 @@ def test_tui_updates_git_branch_when_llm_changes_branch(tmp_path: Path) -> None:
 
 def test_tui_compact_shows_context_panel_and_context_command(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -582,7 +583,7 @@ def test_tui_compact_shows_context_panel_and_context_command(
             size_fn=lambda: (100, 32),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         titles = [title for title, _body in shown]

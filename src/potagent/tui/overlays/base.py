@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
 
-from potagent.ui.ansi import display_width
+from potagent.ui.ansi import display_width, strip_ansi
 from potagent.ui.panels import render_info_panel
 from potagent.ui.screen import Overlay, place_overlay
 from potagent.ui.selection import RowMeta
@@ -170,6 +170,23 @@ class InfoPanel:
 
     def scroll(self, delta: int) -> None:
         self.offset = max(0, min(self.offset + delta, self._max_scroll))
+
+
+def show_panel(
+    tui: InlineTUI, title: str, body: str, next_key: Callable[[], tuple[str, str]]
+) -> None:
+    """Show body in a scrollable panel over the chat until it is closed."""
+    # The [ Copy ] button copies the text without its colours.
+    tui._code_contents[PANEL_BLOCK_ID] = strip_ansi(body)
+    panel = InfoPanel(
+        title,
+        body,
+        copied=lambda: tui._is_block_copied(PANEL_BLOCK_ID, tui._clock_fn()),
+    )
+    try:
+        run_overlay(tui, panel, next_key)
+    finally:
+        tui._code_contents.pop(PANEL_BLOCK_ID, None)
 
 
 # The picker rows other than the matches: the top border, the filter, the

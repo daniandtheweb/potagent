@@ -12,7 +12,7 @@ from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
 from potagent.sessions import list_sessions
 from potagent.tui.completions import available_effort_levels
-from potagent.tui.overlay import PickerOverlay, run_overlay
+from potagent.tui.overlays.base import PickerOverlay, run_overlay
 from potagent.ui.ansi import DIM, GREEN, RED, YELLOW
 from potagent.ui.pickers import (
     ModelPickerState,

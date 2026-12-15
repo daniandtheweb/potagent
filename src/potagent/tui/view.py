@@ -11,7 +11,7 @@ from potagent.agent import implicit_system_prompt as agent_implicit_system_promp
 from potagent.sessions import SessionSummary, list_sessions
 from potagent.tree import ChatEntry
 from potagent.tui.completions import get_completions
-from potagent.tui.overlay import overlay_frame
+from potagent.tui.overlays.base import overlay_frame
 from potagent.ui.ansi import (
     ASSISTANT_MARKER,
     BOLD,

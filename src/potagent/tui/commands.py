@@ -20,7 +20,7 @@ from potagent.tui.completions import (
     parse_index,
     resolve_model_arg,
 )
-from potagent.tui.overlay import panel_text_width
+from potagent.tui.overlays import base
 from potagent.ui.ansi import (
     CYAN,
     DIM,
@@ -109,7 +109,7 @@ def thinking_caps_lines(caps: ThinkingCaps) -> list[str]:
 def _show_context(tui: InlineTUI, title: str, body: str, next_key: KeyReader) -> None:
     """Show a /context view in a panel, coloured like the context boxes in the chat."""
     styled = "\n".join(style_context_lines(body, use_color=tui._use_color))
-    tui._show_panel(title, styled, next_key)
+    base.show_panel(tui, title, styled, next_key)
 
 
 def _cmd_context(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
@@ -180,7 +180,7 @@ def _show_thinking_status(
     ]
     if caps.supports_thinking is not False:
         out_lines.append(tui._c(DIM, thinking_usage_text(caps)))
-    tui._show_panel("Thinking", "\n".join(out_lines), next_key)
+    base.show_panel(tui, "Thinking", "\n".join(out_lines), next_key)
 
 
 def _set_thinking_preserve(tui: InlineTUI, caps: ThinkingCaps, val: str) -> bool:
@@ -320,8 +320,8 @@ def help_table(text_width: int, *, use_color: bool) -> str:
 
 def _cmd_help(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
     cols, _ = tui._get_size()
-    body = help_table(panel_text_width(cols), use_color=tui._use_color)
-    tui._show_panel("Commands", body, next_key)
+    body = help_table(base.panel_text_width(cols), use_color=tui._use_color)
+    base.show_panel(tui, "Commands", body, next_key)
 
 
 def _cmd_todo(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
@@ -341,7 +341,7 @@ def _cmd_todo(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         f"{idx}. [{t.status}] {t.content}" for idx, t in enumerate(todos_snap, start=1)
     ]
     title = f"Todo ({done_n}/{len(todos_snap)} done)"
-    tui._show_panel(title, "\n".join(lines), next_key)
+    base.show_panel(tui, title, "\n".join(lines), next_key)
 
 
 def _cmd_resume(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
@@ -418,7 +418,7 @@ def _cmd_config(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
         f"collapse_tools={tui.config.collapse_tools} • "
         f"show_turn_stats={tui.config.show_turn_stats}",
     ]
-    tui._show_panel("Config", "\n".join(cfg_lines), next_key)
+    base.show_panel(tui, "Config", "\n".join(cfg_lines), next_key)
 
 
 def _cmd_tools(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
@@ -439,7 +439,7 @@ def _cmd_tools(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     else:
         status = "enabled"
     lines = [f"Workspace: {tui.config.workspace}"]
-    text_w = panel_text_width(cols)
+    text_w = base.panel_text_width(cols)
     for spec in tui._tools.list_tools():
         short_desc = spec.description.split(". ", 1)[0].rstrip(".")
         # One row per tool: "• name [risk]: " takes seven cells besides the
@@ -448,7 +448,7 @@ def _cmd_tools(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         lines.append(
             f"• {spec.name} [{spec.risk}]: {truncate_display(short_desc, max_desc)}"
         )
-    tui._show_panel(f"Agent tools ({status})", "\n".join(lines), next_key)
+    base.show_panel(tui, f"Agent tools ({status})", "\n".join(lines), next_key)
 
 
 def _cmd_readonly(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
@@ -501,7 +501,7 @@ def _cmd_props(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
         lines.append(f"  vision: {'yes' if tui.vision else 'no'}")
     for cap_ln in thinking_caps_lines(tui.thinking_caps):
         lines.append(f"  {cap_ln.strip()}")
-    tui._show_panel("Model properties", "\n".join(lines), next_key)
+    base.show_panel(tui, "Model properties", "\n".join(lines), next_key)
 
 
 def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:

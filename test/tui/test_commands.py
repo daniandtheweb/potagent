@@ -5,6 +5,8 @@ from __future__ import annotations
 import io
 from pathlib import Path
 
+import pytest
+
 from potagent.config import Config
 from potagent.providers.events import (
     ReasoningDelta,
@@ -61,7 +63,9 @@ def test_inline_tui_single_mode_model_notice() -> None:
         assert "Single-server mode: qwen-local" in out.getvalue()
 
 
-def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
+def test_tui_agent_loop_and_tools_command(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from pathlib import Path
 
     ws = Path(str(tmp_path))
@@ -116,7 +120,7 @@ def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
             size_fn=lambda: (80, 26),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         output = out.getvalue()
@@ -139,6 +143,7 @@ def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
 
 def test_tui_collapse_defaults_and_thinking_config_commands(
     tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pathlib import Path
 
@@ -207,7 +212,7 @@ def test_tui_collapse_defaults_and_thinking_config_commands(
             size_fn=lambda: (120, 32),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         assert tui.config.thinking_effort == "high"
@@ -477,7 +482,9 @@ def test_command_errors_stay_in_the_chat() -> None:
         assert any("Usage: /readonly [on|off]" in t for t in texts)
 
 
-def test_help_lists_every_command_in_aligned_columns() -> None:
+def test_help_lists_every_command_in_aligned_columns(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     with _mock_server("single") as (url, _state):
         client = LlamaClient(url)
         tui = InlineTUI(
@@ -491,7 +498,7 @@ def test_help_lists_every_command_in_aligned_columns() -> None:
             size_fn=lambda: (100, 24),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         assert handle_slash(tui, "/help", lambda: ("eof", "")) is True
 
     [(title, body)] = shown
@@ -579,6 +586,7 @@ def test_numeric_command_arguments_reject_non_ascii_digits() -> None:
 
 def test_tui_readonly_command_blocks_writes_and_updates_views(
     tmp_path: object,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from pathlib import Path
 
@@ -645,7 +653,7 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
             size_fn=lambda: (100, 30),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         output = out.getvalue()
@@ -672,7 +680,9 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
         assert "read-only" not in tui._build_status_bar().model_section
 
 
-def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:
+def test_tui_config_command_displays_claude_md_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "CLAUDE.md").write_text("Claude project rule.\n", encoding="utf-8")
@@ -706,7 +716,7 @@ def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:
             size_fn=lambda: (100, 30),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         chat = shown[0][1]
@@ -716,7 +726,9 @@ def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:
         assert "project .toml: (none)" in chat
 
 
-def test_tui_context_full_tracks_tools_readonly_and_tools_off(tmp_path: Path) -> None:
+def test_tui_context_full_tracks_tools_readonly_and_tools_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     out = io.StringIO()
@@ -752,7 +764,7 @@ def test_tui_context_full_tracks_tools_readonly_and_tools_off(tmp_path: Path) ->
             size_fn=lambda: (120, 40),
             clipboard_fn=lambda _t: None,
         )
-        shown = record_panels(tui)
+        shown = record_panels(monkeypatch)
         tui.run()
 
         assert all(title.startswith("Full Context (") for title, _body in shown)

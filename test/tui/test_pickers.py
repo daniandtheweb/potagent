@@ -9,7 +9,7 @@ from potagent.config import Config
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import ModelInfo
 from potagent.tui.app import InlineTUI
-from potagent.tui.overlay import PickerOverlay, run_overlay
+from potagent.tui.overlays.base import PickerOverlay, run_overlay
 from potagent.ui.ansi import strip_ansi
 from potagent.ui.pickers import ModelPickerState, render_model_picker
 from test.providers.llamacpp.test_client import _mock_server

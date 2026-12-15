@@ -11,7 +11,12 @@ import pytest
 from potagent.config import Config
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.tui.app import InlineTUI
-from potagent.tui.overlay import PANEL_BLOCK_ID, InfoPanel, run_overlay
+from potagent.tui.overlays.base import (
+    PANEL_BLOCK_ID,
+    InfoPanel,
+    run_overlay,
+    show_panel,
+)
 from potagent.ui.screen import HIDE_CURSOR, SHOW_CURSOR
 from potagent.ui.selection import RowMeta
 from test.providers.llamacpp.test_client import _mock_server
@@ -230,7 +235,7 @@ def test_show_panel_copies_its_text_and_leaves_the_chat_alone() -> None:
                 return ("mouse", f"<0;{col + 1};{row + 1}M")
             return ("esc", "")
 
-        tui._show_panel("Config", body, next_key)
+        show_panel(tui, "Config", body, next_key)
         assert any("model: model-a" in row for row in seen[0])
         assert any("[ Copied! ]" in row for row in seen[1])
         assert copied == ["model: model-a\nctx: 32768"]
