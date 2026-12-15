@@ -418,7 +418,7 @@ def test_assistant_marker_appears_once_per_llm_turn() -> None:
 
 
 def test_enter_keeps_explicit_numeric_or_exact_argument() -> None:
-    from potagent.ui.prompt import CompletionItem
+    from potagent.ui.footer import CompletionItem
 
     with _mock_server("router") as (url, _state):
         client = LlamaClient(url)
@@ -502,7 +502,7 @@ def test_lazy_bottom_up_viewport_renders_only_visible_tail(
         monkeypatch.setattr(tui_view, "_render_chat_entry", spy_render_entry)  # type: ignore[attr-defined]
 
         # At scroll_offset == 0, only the bottom slice is rendered.
-        tui._draw_prompt()
+        tui._draw_footer()
         assert len(rendered_entries) < 15
         assert tui._chat_entries[0] not in rendered_entries
         assert any("reply 39" in ln for ln in tui._last_frame_plain)
@@ -511,7 +511,7 @@ def test_lazy_bottom_up_viewport_renders_only_visible_tail(
         # Scrolling to the top renders entry 0 and clamps scroll_offset identically.
         rendered_entries.clear()
         tui._scroll_lines(10_000)
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._chat_entries[0] in rendered_entries
         assert any("user prompt 0" in ln for ln in tui._last_frame_plain)
         full_lines, _ = expand_chat_lines(tui, 80)
@@ -524,7 +524,7 @@ def test_lazy_bottom_up_viewport_renders_only_visible_tail(
         tui._append_assistant("final note")
         tui._scroll_offset = 0
         tui._streaming_text = "live reply"
-        tui._draw_prompt()
+        tui._draw_footer()
         assert any("  final note" in ln for ln in tui._last_frame_plain)
         assert any("● live reply" in ln for ln in tui._last_frame_plain)
 
@@ -533,7 +533,7 @@ def test_lazy_bottom_up_viewport_renders_only_visible_tail(
         tui._chat_entries.clear()
         tui._append_user("only one")
         tui._scroll_offset = 50
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._scroll_offset == 0
         assert any("only one" in ln for ln in tui._last_frame_plain)
 
@@ -555,32 +555,32 @@ def test_scrolled_up_view_stays_put_while_reply_streams() -> None:
         for idx in range(30):
             tui._append_chat(f"history {idx}")
         tui._streaming_text = "\n\n".join(f"live {i}" for i in range(5))
-        tui._draw_prompt()
+        tui._draw_footer()
 
         # Scrolled up, new streamed rows and new entries leave the view alone.
         tui._scroll_lines(6)
-        tui._draw_prompt()
+        tui._draw_footer()
         chat_rows = tui._chat_height
         before = tui._last_frame_plain[:chat_rows]
         tui._streaming_text += "".join(f"\n\nlive {i}" for i in range(5, 12))
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._last_frame_plain[:chat_rows] == before
         tui._append_assistant(tui._streaming_text)
         tui._streaming_text = ""
         tui._append_tool(name="read_file", args_raw="{}", status="running")
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._last_frame_plain[:chat_rows] == before
         assert tui._scroll_offset > 6
 
         # Scrolling still moves from where the view is.
         tui._scroll_lines(-3)
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._last_frame_plain[: chat_rows - 3] == before[3:]
 
         # At the live end, the view follows what is streamed.
         tui._handle_nav_key("ctrl+end")
         tui._streaming_text = "newest words"
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._scroll_offset == 0
         assert any("newest words" in ln for ln in tui._last_frame_plain)
 
@@ -604,13 +604,13 @@ def test_finished_tool_output_shows_its_end_until_scrolled_up() -> None:
         )
         entry.tool_output = "\n".join(f"out {i}" for i in range(60))
 
-        tui._draw_prompt()
+        tui._draw_footer()
         assert any("out 59" in ln for ln in tui._last_frame_plain)
         assert not any("out 0 " in ln for ln in tui._last_frame_plain)
 
         # Scrolled up by the user, the box stays where it was left.
         row = next(i for i, ln in enumerate(tui._last_frame_plain) if "out 59" in ln)
         assert tui._handle_mouse(f"<64;5;{row + 1}M")
-        tui._draw_prompt()
+        tui._draw_footer()
         assert not any("out 59" in ln for ln in tui._last_frame_plain)
         assert any("out 56" in ln for ln in tui._last_frame_plain)

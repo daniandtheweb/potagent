@@ -84,20 +84,20 @@ def wait_for_worker(
             if kind in ("resize", *SCROLL_KEYS) or (
                 kind == "mouse" and tui._handle_mouse(val)
             ):
-                tui._draw_prompt()
+                tui._draw_footer()
                 drawn = True
                 last_spin = time.monotonic()
             if not thread.is_alive():
                 break
         if thread.is_alive() and autoscroll_selection(tui):
-            tui._draw_prompt()
+            tui._draw_footer()
             drawn = True
             last_spin = time.monotonic()
         if not drawn and thread.is_alive() and now_spin - last_spin >= 0.15:
             last_spin = now_spin
             with tui._render_lock:
                 tui._activity_tick += 1
-            tui._draw_prompt()
+            tui._draw_footer()
 
 
 class ServerCallCancelled(LlamaError):
@@ -132,7 +132,7 @@ def run_server_call(tui: InlineTUI, fn: Callable[[], Any], *, note: str) -> Any:
     with tui._render_lock:
         prev_note = tui._status_note
         tui._status_note = shown_note
-    tui._draw_prompt()
+    tui._draw_footer()
     thread = threading.Thread(target=_target, daemon=True)
     thread.start()
     try:
@@ -216,7 +216,7 @@ def run_compact(tui: InlineTUI, *, focus: str = "", poll_stdin: bool = False) ->
         tui._active_activity = "Compacting context..."
         tui._activity_started_at = turn_start
         tui._activity_tick = 0
-    tui._draw_prompt()
+    tui._draw_footer()
 
     result_holder: list[tuple[list[dict[str, Any]], CompactionResult] | None] = [None]
     error_holder: list[LlamaError | None] = [None]
@@ -324,13 +324,13 @@ class _StreamTurnRunner:
         tui._active_activity = "Waiting for model..."
         tui._activity_started_at = self._turn_start
         tui._activity_tick = 0
-        tui._draw_prompt()
+        tui._draw_footer()
 
     def _on_tool_output(self, _call: Any, live_output: str) -> None:
         with self.tui._render_lock:
             if self._active_tool_entry is not None:
                 self._active_tool_entry.tool_output = live_output
-        self.tui._draw_prompt()
+        self.tui._draw_footer()
 
     def _on_step_start(self, event: AgentStepStart) -> None:
         tui = self.tui
@@ -354,7 +354,7 @@ class _StreamTurnRunner:
                 else f"Agent step {event.step}... (Esc to stop)"
             )
         if event.step > 1:
-            tui._draw_prompt()
+            tui._draw_footer()
 
     def _on_tool_call_delta(self, event: ToolCallDelta) -> None:
         entry = self._streaming_calls.setdefault(
@@ -428,7 +428,7 @@ class _StreamTurnRunner:
             else:
                 tui._finalize_stream_code_blocks(None, "")
         if not event.tool_calls:
-            tui._draw_prompt()
+            tui._draw_footer()
 
     def _on_tool_started(self, event: ToolCallStarted) -> None:
         tui = self.tui
@@ -451,7 +451,7 @@ class _StreamTurnRunner:
             tui._active_tool_started_at = self._active_tool_start
             tui._active_activity = f"Running {event.call.name}({preview})..."
             tui._status_note = f"Running {event.call.name}... (Esc to stop)"
-        tui._draw_prompt()
+        tui._draw_footer()
 
     def _on_tool_finished(self, event: ToolCallFinished) -> None:
         tui = self.tui
@@ -476,7 +476,7 @@ class _StreamTurnRunner:
                 entry.tool_elapsed = tool_elapsed
             tui._active_activity = f"Finished {event.call.name}"
         tui._refresh_git_info(force=True)
-        tui._draw_prompt()
+        tui._draw_footer()
 
     def _on_context_compacted(self, event: ContextCompacted) -> None:
         tui = self.tui
@@ -510,7 +510,7 @@ class _StreamTurnRunner:
                 collapsed=True,
             )
             tui._active_activity = "Compacted context, continuing..."
-        tui._draw_prompt()
+        tui._draw_footer()
 
     def _handle_event(self, event: AgentEvent) -> bool:
         """Process one agent event; return True iff it is a live stream delta."""
@@ -549,7 +549,7 @@ class _StreamTurnRunner:
             case TodoUpdated():
                 with self.tui._render_lock:
                     self.tui._todos = list(event.todos)
-                self.tui._draw_prompt()
+                self.tui._draw_footer()
                 return False
             case ContextCompacted():
                 self._on_context_compacted(event)
@@ -579,7 +579,7 @@ class _StreamTurnRunner:
                 self.tui._activity_tick += 1
                 self.tui._streaming_reasoning = "".join(self._reasoning_parts)
                 self.tui._streaming_text = "".join(self._assistant_parts)
-            self.tui._draw_prompt()
+            self.tui._draw_footer()
 
     def _worker(self) -> None:
         tui = self.tui

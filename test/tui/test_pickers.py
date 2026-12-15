@@ -179,7 +179,7 @@ def test_background_redraw_repaints_open_picker_not_prompt() -> None:
                 return ("esc", "")
             # A model-loader thread asks for a redraw while the picker is open.
             before = renders[0]
-            worker = threading.Thread(target=tui._draw_prompt)
+            worker = threading.Thread(target=tui._draw_footer)
             worker.start()
             worker.join(timeout=5.0)
             assert renders[0] == before + 1

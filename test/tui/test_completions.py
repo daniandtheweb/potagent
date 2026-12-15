@@ -8,11 +8,14 @@ from potagent.ui.ansi import (
     display_width,
     strip_ansi,
 )
-from potagent.ui.prompt import (
-    PromptBuffer,
-    PromptFooter,
-    render_prompt_block,
+from potagent.ui.footer import (
+    CompletionItem,
+    StatusBar,
+    render_command_menu,
+    render_prompt_box,
+    render_status_bar,
 )
+from potagent.ui.prompt import PromptBuffer
 
 
 def test_completion_menu_starts_afresh_when_the_text_changes() -> None:
@@ -74,16 +77,20 @@ def test_slash_completions_and_prompt_preview() -> None:
     ]
     assert get_completions("/model gem", models=models, router_mode=False) == []
 
+    status = StatusBar(model_section="model-a [router]")
+
+    def _footer(
+        buf: PromptBuffer, items: list[CompletionItem], selected: int, ghost: str = ""
+    ) -> tuple[list[str], int, int]:
+        # Stacked as draw_footer does: menu, prompt box, status bar
+        menu = render_command_menu(items, selected, width=70)
+        box, box_row, col = render_prompt_box(buf, width=70, ghost_text=ghost)
+        lines = [*menu, *box, *render_status_bar(status, width=70)]
+        return lines, len(menu) + box_row, col
+
     buf = PromptBuffer()
     buf.insert("/m")
-    lines, c_row, c_col = render_prompt_block(
-        buf,
-        width=70,
-        footer=PromptFooter(model_section="model-a [router]"),
-        completions=mo,
-        completion_idx=0,
-        ghost_text="odel",
-    )
+    lines, c_row, c_col = _footer(buf, mo, 0, "odel")
     assert c_row == 2
     assert c_col == 5  # right after "/m" inside "│ /m"
     assert "/model [id|#]" in strip_ansi(lines[0])
@@ -96,13 +103,7 @@ def test_slash_completions_and_prompt_preview() -> None:
 
     buf_co = PromptBuffer()
     buf_co.insert("/co")
-    co_lines, co_row, _ = render_prompt_block(
-        buf_co,
-        width=70,
-        footer=PromptFooter(model_section="model-a [router]"),
-        completions=co,
-        completion_idx=1,
-    )
+    co_lines, co_row, _ = _footer(buf_co, co, 1)
     assert co_row == len(co) + 1
     assert "/config" in strip_ansi(co_lines[0])
     assert "/compact" in strip_ansi(co_lines[1])

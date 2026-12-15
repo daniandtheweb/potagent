@@ -762,7 +762,7 @@ def test_tui_formats_streaming_tool_args_and_shell_output_live(
             size_fn=lambda: (90, 32),
             clipboard_fn=lambda _t: None,
         )
-        orig_draw = tui._draw_prompt
+        orig_draw = tui._draw_footer
 
         def spy_draw() -> None:
             orig_draw()
@@ -773,7 +773,7 @@ def test_tui_formats_streaming_tool_args_and_shell_output_live(
                 ):
                     running_snapshots.append(list(tui._last_frame_plain))
 
-        tui._draw_prompt = spy_draw  # type: ignore[method-assign]
+        tui._draw_footer = spy_draw  # type: ignore[method-assign]
         tui.run()
 
         assert any("(streaming)" in ln for ln in streaming_frame)
@@ -864,8 +864,8 @@ def test_turn_stats_right_aligned_and_toggleable() -> None:
             },
         ]
         seen_tokens: list[int] = []
-        draw = tui_hidden._draw_prompt
-        tui_hidden._draw_prompt = lambda: (  # type: ignore[method-assign]
+        draw = tui_hidden._draw_footer
+        tui_hidden._draw_footer = lambda: (  # type: ignore[method-assign]
             seen_tokens.append(tui_hidden.last_total_tokens),
             draw(),
         )[1]

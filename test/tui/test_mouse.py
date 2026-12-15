@@ -16,7 +16,7 @@ from potagent.ui.ansi import (
     RED,
     YELLOW,
 )
-from potagent.ui.prompt import render_context_bar
+from potagent.ui.footer import render_context_bar
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text
 
@@ -187,15 +187,15 @@ def test_double_and_triple_click_copy_word_and_full_line() -> None:
         assert "tg 55.2 tok/s" in output or "tg 55.3 tok/s" in output
 
         tui._use_color = True
-        footer = tui._build_footer()
-        assert CYAN in footer.model_section
-        assert MAGENTA in footer.perf_section
-        assert GREEN in footer.perf_section
-        assert footer.used_tokens == 11
-        assert footer.n_ctx == 32768
-        assert GREEN in render_context_bar(footer.used_tokens, footer.n_ctx)
-        assert YELLOW in render_context_bar(24000, footer.n_ctx)
-        assert RED in render_context_bar(30000, footer.n_ctx)
+        status = tui._build_status_bar()
+        assert CYAN in status.model_section
+        assert MAGENTA in status.perf_section
+        assert GREEN in status.perf_section
+        assert status.used_tokens == 11
+        assert status.n_ctx == 32768
+        assert GREEN in render_context_bar(status.used_tokens, status.n_ctx)
+        assert YELLOW in render_context_bar(24000, status.n_ctx)
+        assert RED in render_context_bar(30000, status.n_ctx)
 
 
 def test_code_block_independent_scroll_and_copy_button() -> None:
@@ -317,7 +317,7 @@ def test_block_scroll_chains_to_main_ui_at_boundaries() -> None:
                 # to top (0) via wheel UP, then wheel UP again chains to main UI!
                 bid = next(k for k in tui._code_scrolls if k.endswith(":c0"))
                 tui._code_scrolls[bid] = 0
-                tui._draw_prompt()
+                tui._draw_footer()
                 block_row = next(
                     i for i, ln in enumerate(tui._last_frame_plain) if "code_00" in ln
                 )
@@ -332,7 +332,7 @@ def test_block_scroll_chains_to_main_ui_at_boundaries() -> None:
                 assert tui._code_scrolls[bid] == 0
                 # Put block at bottom (max_scroll) -> wheel DOWN chains to main UI.
                 tui._code_scrolls[bid] = tui._code_max_scrolls[bid]
-                tui._draw_prompt()
+                tui._draw_footer()
                 block_row = next(
                     i for i, ln in enumerate(tui._last_frame_plain) if "code_24" in ln
                 )
@@ -493,14 +493,14 @@ def test_dragging_a_selection_to_the_top_scrolls_and_keeps_selecting() -> None:
         )
         tui._chat_entries.clear()
         tui._append_chat(*(f"line {i}" for i in range(60)))
-        tui._draw_prompt()
+        tui._draw_footer()
         chat_height = tui._chat_height
         start = next(i for i, ln in enumerate(tui._last_frame_plain) if "line 58" in ln)
 
         # Press on "line 58", then drag up to the first row of the chat.
         tui._handle_mouse(f"<0;3;{start + 1}M")
         tui._handle_mouse("<32;3;1M")
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._scroll_offset > 0
         assert tui._wake_flag[0]
 
@@ -508,7 +508,7 @@ def test_dragging_a_selection_to_the_top_scrolls_and_keeps_selecting() -> None:
         for _ in range(10):
             tui._autoscrolled_at = 0.0
             assert autoscroll_selection(tui)
-            tui._draw_prompt()
+            tui._draw_footer()
         assert tui._scroll_offset > chat_height
         assert not any("line 58" in ln for ln in tui._last_frame_plain)
         # Every chat row on screen is selected by now.
@@ -529,7 +529,7 @@ def test_dragging_a_selection_to_the_top_scrolls_and_keeps_selecting() -> None:
         tui._handle_mouse(f"<0;3;{chat_height}M")
         tui._autoscrolled_at = 0.0
         tui._handle_mouse(f"<32;3;{chat_height + 2}M")
-        tui._draw_prompt()
+        tui._draw_footer()
         assert tui._scroll_offset < before
 
         # Without a held drag, a tick leaves the chat where it is.

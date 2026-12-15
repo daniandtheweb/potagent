@@ -46,11 +46,10 @@ from potagent.ui.ansi import (
     truncate_display,
 )
 from potagent.ui.banner import render_banner, render_duomo_vecchio_icon
+from potagent.ui.footer import CompletionItem, StatusBar
 from potagent.ui.input import TerminalError, TTYKeyReader, _raw_input_mode
 from potagent.ui.prompt import (
-    CompletionItem,
     PromptBuffer,
-    PromptFooter,
     expand_image_chips,
     sanitize_prompt_text,
 )
@@ -382,18 +381,18 @@ class InlineTUI:
     def _active_tool_schemas(self) -> list[dict[str, Any]] | None:
         return tui_view.active_tool_schemas(self)
 
-    def _build_footer(self) -> PromptFooter:
-        return tui_view.build_footer(self)
+    def _build_status_bar(self) -> StatusBar:
+        return tui_view.build_status_bar(self)
 
     def _render_frame(self, bottom_lines: list[str], c_row: int, c_col: int) -> None:
         tui_view.render_frame(self, bottom_lines, c_row, c_col)
 
-    def _draw_prompt(self) -> None:
+    def _draw_footer(self) -> None:
         modal_draw = self._modal_draw
         if modal_draw is not None:
             modal_draw()
             return
-        tui_view.draw_prompt(self)
+        tui_view.draw_footer(self)
 
     def _finalize_stream_code_blocks(
         self, entry_id: int | None, assistant_text: str
@@ -732,7 +731,7 @@ class InlineTUI:
 
         while True:
             self._drain_pending_prompts(poll_stdin=poll_stdin)
-            self._draw_prompt()
+            self._draw_footer()
             kind, val = next_key()
             if not self._process_key(kind, val, next_key, poll_stdin=poll_stdin):
                 break

@@ -31,6 +31,14 @@ from potagent.ui.ansi import (
     format_elapsed,
     wrap_ansi_lines,
 )
+from potagent.ui.footer import (
+    CompletionItem,
+    StatusBar,
+    render_command_menu,
+    render_prompt_box,
+    render_status_bar,
+    render_todo_list,
+)
 from potagent.ui.markdown import (
     CodeBlock,
     ProseBlock,
@@ -42,10 +50,8 @@ from potagent.ui.markdown import (
 from potagent.ui.panels import (
     render_code_block,
     render_context_panel,
-    render_todo_block,
     render_tool_block,
 )
-from potagent.ui.prompt import CompletionItem, PromptFooter, render_prompt_block
 from potagent.ui.screen import render_full_screen
 from potagent.ui.selection import RowMeta, clip_selection_start
 
@@ -541,7 +547,7 @@ def active_completions(tui: InlineTUI) -> list[CompletionItem]:
     )
 
 
-def _footer_thinking_parts(tui: InlineTUI) -> list[str]:
+def _status_thinking_parts(tui: InlineTUI) -> list[str]:
     caps = tui.thinking_caps
     if caps.supports_thinking is False:
         return []
@@ -561,10 +567,10 @@ def _footer_thinking_parts(tui: InlineTUI) -> list[str]:
     return parts
 
 
-def _footer_model_section(tui: InlineTUI, sep: str) -> str:
+def _status_model_section(tui: InlineTUI, sep: str) -> str:
     model_label = tui.active_model or "(no model)"
     model_head = tui._c(f"{CYAN}{BOLD}", model_label)
-    parts = [model_head, *_footer_thinking_parts(tui)]
+    parts = [model_head, *_status_thinking_parts(tui)]
     if not tui._tools_enabled:
         parts.append(tui._c(YELLOW, "tools:off"))
     elif tui._read_only:
@@ -576,7 +582,7 @@ def _footer_model_section(tui: InlineTUI, sep: str) -> str:
     return sep.join(parts)
 
 
-def _footer_perf_section(tui: InlineTUI, sep: str) -> str:
+def _status_perf_section(tui: InlineTUI, sep: str) -> str:
     perf_parts: list[str] = []
     if tui.last_prompt_per_sec:
         perf_parts.append(tui._c(MAGENTA, f"pp {tui.last_prompt_per_sec:.1f} tok/s"))
@@ -585,7 +591,7 @@ def _footer_perf_section(tui: InlineTUI, sep: str) -> str:
     return sep.join(perf_parts)
 
 
-def _footer_notice(tui: InlineTUI) -> str:
+def _prompt_notice(tui: InlineTUI) -> str:
     notice_parts: list[str] = []
     if tui._tree.has_history() and (
         tui._tree.branch_count() > 1 or tui._tree.current_id != tui._tree.latest_id
@@ -605,22 +611,19 @@ def _footer_notice(tui: InlineTUI) -> str:
     return " • ".join(notice_parts)
 
 
-def build_footer(tui: InlineTUI) -> PromptFooter:
-    """Assemble the two-row footer metadata for the prompt box."""
+def build_status_bar(tui: InlineTUI) -> StatusBar:
+    """What the status bar at the bottom of the footer shows."""
     sep = tui._c(DIM, " • ")
     with tui._render_lock:
         git_info = tui._git_info
-    return PromptFooter(
+    return StatusBar(
         workspace=tui.config.workspace,
-        is_git_repo=git_info.is_repo,
-        git_branch=git_info.branch,
-        git_detached=git_info.detached,
-        model_section=_footer_model_section(tui, sep),
-        perf_section=_footer_perf_section(tui, sep),
+        git=git_info,
+        model_section=_status_model_section(tui, sep),
+        perf_section=_status_perf_section(tui, sep),
         used_tokens=tui.last_total_tokens,
         n_ctx=tui.n_ctx,
         compact_threshold=tui.config.compact_threshold,
-        notice=_footer_notice(tui),
     )
 
 
@@ -682,39 +685,45 @@ def _ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
     return ""
 
 
-def draw_prompt(tui: InlineTUI) -> None:
-    """Refresh git status, compose the bottom prompt/todo area, and draw."""
+def draw_footer(tui: InlineTUI) -> None:
+    """Refresh git status, then draw the footer under the chat: todo list,
+    command menu, prompt box and status bar, top to bottom."""
     tui._refresh_git_info()
     cols, rows = tui._get_size()
-    footer = tui._build_footer()
-    max_vis = max(1, min(6, rows // 3))
-    items = active_completions(tui)
-    lines, c_row, c_col = render_prompt_block(
-        tui._prompt,
-        width=cols,
-        footer=footer,
-        max_visible_rows=max_vis,
-        use_color=tui._use_color,
-        completions=items or None,
-        completion_idx=tui._completion_menu.selected(items) if items else 0,
-        ghost_text=_ghost_text(tui, items),
-    )
+    use_color = tui._use_color
     with tui._render_lock:
         todos_snap = list(tui._todos)
         spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
         is_active = tui._active_activity is not None
-    if todos_snap:
-        todo_max = max(2, min(8, rows // 4))
-        todo_lines = render_todo_block(
-            todos_snap,
-            width=cols,
-            max_visible=todo_max,
-            spinner_char=spin,
-            active=is_active,
-            use_color=tui._use_color,
-        )
-        lines = [*todo_lines, *lines]
-        c_row += len(todo_lines)
+
+    todo_lines = render_todo_list(
+        todos_snap,
+        width=cols,
+        max_visible=max(2, min(8, rows // 4)),
+        spinner_char=spin,
+        active=is_active,
+        use_color=use_color,
+    )
+    items = active_completions(tui)
+    menu_lines = render_command_menu(
+        items,
+        tui._completion_menu.selected(items) if items else 0,
+        width=cols,
+        use_color=use_color,
+    )
+    box_lines, box_row, c_col = render_prompt_box(
+        tui._prompt,
+        width=cols,
+        max_rows=max(1, min(6, rows // 3)),
+        notice=_prompt_notice(tui),
+        ghost_text=_ghost_text(tui, items),
+        use_color=use_color,
+    )
+    status_lines = render_status_bar(
+        tui._build_status_bar(), width=cols, use_color=use_color
+    )
+    lines = [*todo_lines, *menu_lines, *box_lines, *status_lines]
+    c_row = len(todo_lines) + len(menu_lines) + box_row
     tui._render_frame(lines, c_row, c_col)
 
 

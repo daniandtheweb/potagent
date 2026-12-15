@@ -10,8 +10,8 @@ from potagent.providers.types import ModelInfo, ThinkingCaps
 from potagent.sessions import SessionSummary, format_relative_time
 from potagent.tree import ConversationTree
 from potagent.ui.ansi import truncate_display
+from potagent.ui.footer import CompletionItem
 from potagent.ui.pickers import tree_node_icon
-from potagent.ui.prompt import CompletionItem
 
 
 @dataclass

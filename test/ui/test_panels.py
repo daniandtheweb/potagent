@@ -1,8 +1,7 @@
-"""Tests for boxed scrollable UI panels (code, tool, todo, context)."""
+"""Tests for boxed scrollable UI panels (code, tool, context)."""
 
 from __future__ import annotations
 
-from potagent.tools.spec import TodoItem
 from potagent.ui.ansi import (
     display_width,
     strip_ansi,
@@ -10,7 +9,6 @@ from potagent.ui.ansi import (
 from potagent.ui.panels import (
     render_code_block,
     render_context_panel,
-    render_todo_block,
     render_tool_block,
 )
 
@@ -129,45 +127,6 @@ def test_render_tool_block_full_args_output_scroll_and_copy() -> None:
     assert any("boom" in ln for ln in err_lines)
 
 
-def test_render_todo_block_and_windowing() -> None:
-    assert render_todo_block([], width=80, use_color=False) == []
-
-    items = [
-        TodoItem("Inspect workspace layout", "done"),
-        TodoItem("Update tool implementations", "in_progress"),
-        TodoItem("Add unit tests", "pending"),
-        TodoItem("Fix lint warning", "failed"),
-        TodoItem("Optional tweak", "skipped"),
-    ]
-    lines = render_todo_block(
-        items, width=64, max_visible=8, spinner_char="⠙", active=True, use_color=False
-    )
-    assert "Tasks (1/5 done)" in lines[0]
-    joined = "\n".join(lines)
-    assert "✓ Inspect workspace layout" in joined
-    assert "⠙ Update tool implementations" in joined
-    assert "○ Add unit tests" in joined
-    assert "✗ Fix lint warning" in joined
-    assert "- Optional tweak" in joined
-    for line in lines:
-        assert display_width(line) <= 64
-
-    # Windowing centers around the in_progress item when list exceeds max_visible.
-    many = [
-        *[TodoItem(f"Done step {i}", "done") for i in range(1, 7)],
-        TodoItem("Active step 7", "in_progress"),
-        *[TodoItem(f"Pending step {i}", "pending") for i in range(8, 12)],
-    ]
-    win_lines = render_todo_block(
-        many, width=56, max_visible=5, active=False, use_color=False
-    )
-    win_txt = "\n".join(win_lines)
-    assert "Tasks (6/11 done · 5/11 shown)" in win_lines[0]
-    assert "▸ Active step 7" in win_txt
-    for line in win_lines:
-        assert display_width(line) <= 56
-
-
 def test_render_context_panel_expand_collapse_scroll_and_copy() -> None:
     body = "\n".join(
         [
@@ -262,16 +221,6 @@ def test_panel_rows_keep_box_width_for_awkward_content() -> None:
         name="x", arguments_raw='{"k": "a\\rb"}', width=40, use_color=False
     )
     assert all("\r" not in ln for ln in lines)
-
-    # Todo items stay on one row each.
-    lines = render_todo_block(
-        [TodoItem(content="step one\nsecond\tline", status="pending")],
-        width=40,
-        use_color=False,
-    )
-    assert len(lines) == 3
-    assert all("\n" not in ln and display_width(ln) == 40 for ln in lines)
-    assert "step one second line" in lines[1]
 
 
 def test_collapsed_tool_block_skips_building_body(monkeypatch: object) -> None:

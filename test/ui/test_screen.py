@@ -8,15 +8,12 @@ from potagent.ui.ansi import (
     strip_ansi,
     wrap_ansi_lines,
 )
+from potagent.ui.footer import StatusBar, render_prompt_box, render_status_bar
 from potagent.ui.pickers import (
     ModelPickerState,
     render_model_picker,
 )
-from potagent.ui.prompt import (
-    PromptBuffer,
-    PromptFooter,
-    render_prompt_block,
-)
+from potagent.ui.prompt import PromptBuffer
 from potagent.ui.screen import render_full_screen
 
 
@@ -26,12 +23,9 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
 
     buf = PromptBuffer()
     buf.insert("explain kv cache")
-    bottom, b_row, b_col = render_prompt_block(
-        buf,
-        width=60,
-        footer=PromptFooter(model_section="model-a [router]", n_ctx=32768),
-        use_color=True,
-    )
+    box, b_row, b_col = render_prompt_box(buf, width=60, use_color=True)
+    status = StatusBar(model_section="model-a [router]", n_ctx=32768)
+    bottom = [*box, *render_status_bar(status, width=60, use_color=True)]
     assert len(bottom) == 5
     for line in bottom:
         assert display_width(line) <= 60

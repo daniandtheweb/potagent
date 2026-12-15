@@ -9,7 +9,6 @@ from potagent.tools.formatting import (
     format_tool_args_lines,
     format_tool_args_preview,
 )
-from potagent.tools.spec import TodoItem
 from potagent.ui.ansi import (
     BOLD,
     CHAT_LEFT_PAD,
@@ -523,78 +522,3 @@ def render_context_panel(
         build_header=_build_header,
     )
     return lines, metas, offset, max_scroll, copy_text
-
-
-def render_todo_block(
-    todos: Sequence[TodoItem],
-    *,
-    width: int,
-    max_visible: int = 8,
-    spinner_char: str = "⠋",
-    active: bool = False,
-    use_color: bool = True,
-) -> list[str]:
-    """Render a compact boxed task checklist pinned above the prompt box."""
-    if not todos:
-        return []
-
-    box_w = max(20, width)
-    inner_w = box_w - 4
-    total = len(todos)
-    done_n = sum(1 for t in todos if t.status == "done")
-    cap = max(1, max_visible)
-
-    if total > cap:
-        anchor = next(
-            (i for i, t in enumerate(todos) if t.status == "in_progress"),
-            next(
-                (i for i, t in enumerate(todos) if t.status == "pending"),
-                total - 1,
-            ),
-        )
-        half = cap // 2
-        start = max(0, min(anchor - half, total - cap))
-        end = start + cap
-        title = f" Tasks ({done_n}/{total} done · {cap}/{total} shown) "
-    else:
-        start, end = 0, total
-        title = f" Tasks ({done_n}/{total} done) "
-
-    border_c = GRAY if use_color else ""
-    title_c = f"{CYAN}{BOLD}" if use_color else ""
-    dim_c = DIM if use_color else ""
-    rst = RESET if use_color else ""
-
-    title_vis = truncate_display(title, max(6, box_w - 4), suffix=" ")
-    fill = max(0, box_w - 3 - display_width(title_vis))
-    top = f"{border_c}╭─{rst}{title_c}{title_vis}{rst}{border_c}{'─' * fill}╮{rst}"
-    bottom = f"{border_c}╰{'─' * (box_w - 2)}╯{rst}"
-
-    lines = [top]
-    text_budget = max(4, inner_w - 2)
-    for item in todos[start:end]:
-        # Each todo is one row: collapse embedded newlines and tabs.
-        txt = truncate_display(" ".join(item.content.split()), text_budget)
-        if item.status == "done":
-            icon = f"{GREEN}✓{rst}" if use_color else "✓"
-            body = f"{dim_c}{txt}{rst}" if use_color else txt
-        elif item.status == "in_progress":
-            glyph = spinner_char if active else "▸"
-            icon = f"{CYAN}{glyph}{rst}" if use_color else glyph
-            body = f"{BOLD}{txt}{rst}" if use_color else txt
-        elif item.status == "failed":
-            icon = f"{RED}✗{rst}" if use_color else "✗"
-            body = f"{RED}{txt}{rst}" if use_color else txt
-        elif item.status == "skipped":
-            icon = f"{GRAY}-{rst}" if use_color else "-"
-            body = f"{dim_c}{txt}{rst}" if use_color else txt
-        else:
-            icon = f"{dim_c}○{rst}" if use_color else "○"
-            body = txt
-        row_content = f"{icon} {body}"
-        lines.append(
-            f"{border_c}│{rst} {pad_display(row_content, inner_w)} {border_c}│{rst}"
-        )
-
-    lines.append(bottom)
-    return lines

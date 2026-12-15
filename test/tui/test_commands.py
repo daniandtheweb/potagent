@@ -549,9 +549,9 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
 
         # Footer reflects read-only badge when enabled and omits it when off.
         tui._read_only = True
-        assert "read-only" in tui._build_footer().model_section
+        assert "read-only" in tui._build_status_bar().model_section
         tui._read_only = False
-        assert "read-only" not in tui._build_footer().model_section
+        assert "read-only" not in tui._build_status_bar().model_section
 
 
 def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:

@@ -81,7 +81,7 @@ def run_picker_loop(
             )
             tui._render_frame(lines, c_row, c_col)
 
-    # While the picker is open, tui._draw_prompt() (also called from the model
+    # While the picker is open, tui._draw_footer() (also called from the model
     # loader thread) repaints the picker instead of the normal prompt frame.
     prev_modal = tui._modal_draw
     tui._modal_draw = _draw
@@ -229,7 +229,7 @@ def _apply_model_load_error(
             )
         tui._loading_done.set()
         tui._wake_flag[0] = True
-    tui._draw_prompt()
+    tui._draw_footer()
 
 
 def cancel_model_load(tui: InlineTUI) -> None:
@@ -256,7 +256,7 @@ def cancel_model_load(tui: InlineTUI) -> None:
             tui._pending_prompts.clear()
             tui._append_chat(tui._c(DIM, f"[dropped {dropped} queued request(s)]"), "")
         tui._loading_done.set()
-    tui._draw_prompt()
+    tui._draw_footer()
 
 
 def _maybe_warn_effort_mismatch(
@@ -322,7 +322,7 @@ def _apply_model_loaded(
         tui._append_chat("")
         tui._loading_done.set()
         tui._wake_flag[0] = True
-    tui._draw_prompt()
+    tui._draw_footer()
 
 
 def switch_and_load_model(tui: InlineTUI, target_id: str) -> None:
@@ -335,7 +335,7 @@ def switch_and_load_model(tui: InlineTUI, target_id: str) -> None:
         tui._loading_done.clear()
         tui._status_note = f"Loading {target_id}..."
         tui._append_chat(tui._c(DIM, f"Switching to {target_id} (loading)..."))
-    tui._draw_prompt()
+    tui._draw_footer()
 
     last_poll_draw = [0.0]
 
@@ -352,7 +352,7 @@ def switch_and_load_model(tui: InlineTUI, target_id: str) -> None:
             tui._status_note = (
                 f"Loading {target_id} ({status}, {int(elapsed)}s){q_txt}..."
             )
-        tui._draw_prompt()
+        tui._draw_footer()
 
     def _load_worker() -> None:
         try:
