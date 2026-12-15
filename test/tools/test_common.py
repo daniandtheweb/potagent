@@ -1,4 +1,4 @@
-"""Tests for shared workspace sandbox, truncation, binary, and glob helpers."""
+"""Tests for shared workspace sandbox, truncation, and glob helpers."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 from potagent.tools.common import (
     clip_line,
     expand_braces,
-    is_binary_bytes,
     matches_glob,
     resolve_in_workspace,
     truncate_head,
@@ -53,15 +52,7 @@ def test_clip_and_truncate_head_and_tail() -> None:
     assert (tail_b, tb_trunc, tb_omitted) == ("cccc", True, 2)
 
 
-def test_is_binary_bytes_and_matches_glob() -> None:
-    assert is_binary_bytes(b"") is False
-    assert is_binary_bytes(b"hello\x00world") is True
-    # Valid UTF-8 sliced mid-character near end should still count as text.
-    sample = ("héllo " + "😀").encode("utf-8")[:-1]
-    assert is_binary_bytes(sample) is False
-    assert is_binary_bytes(b"\x01\x02\x03\x04abc") is True
-    assert is_binary_bytes(bytes(range(128, 200))) is True
-
+def test_matches_glob() -> None:
     assert matches_glob("src/app.py", "") is True
     assert matches_glob("src/app.py", "**/*.py") is True
     assert matches_glob("app.py", "**/*.py") is True

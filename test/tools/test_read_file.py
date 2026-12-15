@@ -81,11 +81,8 @@ def test_lines_split_on_newline_only(ws: Path) -> None:
     # Form feeds and lone carriage returns stay inside their line, as in
     # ripgrep and editors, so line numbers agree with grep's.
     (ws / "a.txt").write_bytes(b"one\x0ctwo\nthree\rfour\nMARK\n")
+    # test_grep.py checks that grep numbers this file the same way
     assert read(ws, "a.txt").output == "1: one\x0ctwo\n2: three\rfour\n3: MARK"
-    grep = build_default_registry(ws, enable_web=False).execute(
-        "grep", json.dumps({"pattern": "MARK"})
-    )
-    assert grep.output.startswith("a.txt:3:")
 
 
 def test_crlf_and_bom_are_not_shown(ws: Path) -> None:

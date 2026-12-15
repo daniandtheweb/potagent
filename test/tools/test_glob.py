@@ -104,6 +104,14 @@ def test_ignored_folders_are_skipped(ws: Path) -> None:
     assert paths(ws, "*.js") == []
 
 
+def test_exclusion(ws: Path) -> None:
+    assert paths(ws, "!**/*.{ts,tsx,md,txt,yml}") == [
+        ".env",
+        ".gitignore",
+        "src/deep/a/b/c.py",
+    ]
+
+
 def test_only_files_match(ws: Path) -> None:
     assert "No files found matching 'src' in ." in glob(ws, "src").output
 

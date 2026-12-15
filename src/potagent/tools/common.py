@@ -12,7 +12,6 @@ SHELL_MAX_LINES = 400
 SHELL_MAX_BYTES = 20_000
 DIFF_MAX_LINES = 120
 DIFF_MAX_BYTES = 8_000
-SEARCH_MAX_BYTES = 16_000
 SHELL_STREAM_CAP_BYTES = 512_000
 # Far more alternatives than a real "{a,b}" glob needs
 MAX_BRACE_PATTERNS = 1_000
@@ -120,35 +119,6 @@ def truncate_tail(
         used_bytes += line_bytes
 
     return "\n".join(reversed(kept_rev)), False, 0
-
-
-def is_binary_bytes(sample: bytes) -> bool:
-    """Heuristically classify a byte sample as binary rather than UTF-8 text."""
-    if not sample:
-        return False
-    if b"\x00" in sample:
-        return True
-
-    # Trim up to 3 trailing bytes in case sample sliced a multi-byte UTF-8 sequence.
-    decoded: str | None = None
-    for trim in range(4):
-        chunk = sample[: len(sample) - trim] if trim else sample
-        if not chunk:
-            break
-        try:
-            decoded = chunk.decode("utf-8")
-            break
-        except UnicodeDecodeError:
-            continue
-
-    if decoded is not None:
-        if not decoded:
-            return False
-        ctrl = sum(1 for ch in decoded if ord(ch) < 32 and ch not in "\t\n\r")
-        return (ctrl / len(decoded)) > 0.05
-
-    non_text = sum(1 for b in sample if b < 9 or (13 < b < 32) or b == 127 or b >= 128)
-    return (non_text / len(sample)) > 0.30
 
 
 def _translate_glob_segment(seg: str) -> str:
