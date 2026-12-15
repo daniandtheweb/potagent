@@ -19,14 +19,7 @@ from potagent.tui.completions import (
     resolve_model_arg,
 )
 from potagent.tui.overlay import panel_text_width
-from potagent.ui.ansi import (
-    CYAN,
-    DIM,
-    GREEN,
-    RED,
-    YELLOW,
-    truncate_display,
-)
+from potagent.ui.ansi import DIM, RED, YELLOW, truncate_display
 from potagent.ui.panels import style_context_lines
 
 if TYPE_CHECKING:
@@ -131,9 +124,7 @@ def _cmd_context(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         if summary:
             _show_context(tui, "Compacted Summary", summary, next_key)
         else:
-            tui._append_chat(
-                tui._c(DIM, "No compaction summary in current context."), ""
-            )
+            tui._hint_notice = "No compaction summary in current context."
         return
     idx = parse_index(arg_clean.lstrip("#"))
     if idx is not None:
@@ -184,7 +175,7 @@ def _show_thinking_status(
 def _set_thinking_preserve(tui: InlineTUI, caps: ThinkingCaps, val: str) -> bool:
     if val in ("default", "none", "unset"):
         tui.config.preserve_thinking = None
-        tui._append_chat(tui._c(DIM, "Preserve thinking reset to server default."), "")
+        tui._hint_notice = "Preserve thinking reset to server default."
         return True
     if val in ("on", "true", "1", "yes"):
         if not _require_thinking_supported(tui, caps):
@@ -199,11 +190,11 @@ def _set_thinking_preserve(tui: InlineTUI, caps: ThinkingCaps, val: str) -> bool
             )
             return True
         tui.config.preserve_thinking = True
-        tui._append_chat(tui._c(GREEN, "Preserve thinking enabled."), "")
+        tui._hint_notice = "Preserve thinking enabled."
         return True
     if val in ("off", "false", "0", "no"):
         tui.config.preserve_thinking = False
-        tui._append_chat(tui._c(YELLOW, "Preserve thinking disabled."), "")
+        tui._hint_notice = "Preserve thinking disabled."
         return True
     return False
 
@@ -227,7 +218,7 @@ def _set_thinking_effort(
         )
     ):
         tui.config.thinking_effort = None
-        tui._append_chat(tui._c(DIM, "Thinking effort reset to default."), "")
+        tui._hint_notice = "Thinking effort reset to default."
         return True
     valid_shape = (sub != "effort" and len(toks) == 1) or (
         sub == "effort" and len(toks) == 2
@@ -238,7 +229,7 @@ def _set_thinking_effort(
         return True
     if eff_arg in efforts:
         tui.config.thinking_effort = eff_arg
-        tui._append_chat(tui._c(CYAN, f"Thinking effort set to {eff_arg}."), "")
+        tui._hint_notice = f"Thinking effort set to {eff_arg}."
         return True
     if sub == "effort" or eff_arg in VALID_THINKING_EFFORTS:
         if not efforts:
@@ -264,18 +255,18 @@ def _cmd_thinking(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if sub in ("on", "enable", "true"):
         if _require_thinking_supported(tui, caps):
             tui.config.thinking_enabled = True
-            tui._append_chat(tui._c(GREEN, "Thinking enabled."), "")
+            tui._hint_notice = "Thinking enabled."
         return
     if sub in ("off", "disable", "false"):
         if _require_thinking_supported(tui, caps):
             tui.config.thinking_enabled = False
-            tui._append_chat(tui._c(YELLOW, "Thinking disabled."), "")
+            tui._hint_notice = "Thinking disabled."
         return
     if sub == "default":
         tui.config.thinking_enabled = None
         tui.config.thinking_effort = None
         tui.config.preserve_thinking = None
-        tui._append_chat(tui._c(DIM, "Thinking reset to server defaults."), "")
+        tui._hint_notice = "Thinking reset to server defaults."
         return
     if (
         sub == "preserve"
@@ -308,12 +299,12 @@ def _cmd_todo(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
         with tui._render_lock:
             tui._todos.clear()
             tui._tools.clear_todos()
-        tui._append_chat(tui._c(DIM, "Todo list cleared."), "")
+        tui._hint_notice = "Todo list cleared."
         return
     with tui._render_lock:
         todos_snap = list(tui._todos)
     if not todos_snap:
-        tui._append_chat(tui._c(DIM, "No active todo items."), "")
+        tui._hint_notice = "No active todo items."
         return
     done_n = sum(1 for t in todos_snap if t.status == "done")
     lines = [
@@ -404,11 +395,11 @@ def _cmd_tools(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     sub = arg.lower()
     if sub in ("on", "enable", "true"):
         tui._tools_enabled = True
-        tui._append_chat(tui._c(GREEN, "Agent tools enabled."), "")
+        tui._hint_notice = "Agent tools enabled."
         return
     if sub in ("off", "disable", "false"):
         tui._tools_enabled = False
-        tui._append_chat(tui._c(YELLOW, "Agent tools disabled (chat-only mode)."), "")
+        tui._hint_notice = "Agent tools disabled (chat-only mode)."
         return
     cols, _ = tui._get_size()
     if not tui._tools_enabled:
@@ -443,17 +434,9 @@ def _cmd_readonly(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         return
 
     if tui._read_only:
-        tui._append_chat(
-            tui._c(
-                YELLOW,
-                "Read-only mode enabled (file writes and shell disabled).",
-            ),
-            "",
-        )
+        tui._hint_notice = "Read-only mode enabled (file writes and shell disabled)."
     else:
-        tui._append_chat(
-            tui._c(GREEN, "Read-only mode disabled (all tools available)."), ""
-        )
+        tui._hint_notice = "Read-only mode disabled (all tools available)."
 
 
 def _cmd_props(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
@@ -509,7 +492,7 @@ def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
             return tui.client.list_models()
 
         tui.models = tui._server_call(_unload_and_list, note=f"Unloading {target}...")
-        tui._append_chat(tui._c(DIM, f"Unloaded {target}."), "")
+        tui._hint_notice = f"Unloaded {target}."
     except LlamaError as exc:
         tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
 

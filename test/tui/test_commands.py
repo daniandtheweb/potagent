@@ -119,8 +119,6 @@ def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
         output = out.getvalue()
         assert shown[0][0] == "Agent tools (enabled)"
         assert "• read_file [read]:" in shown[0][1]
-        assert "Agent tools disabled" in output
-        assert "Agent tools enabled." in output
         assert "read_file" in output
         assert "path: data.txt" in output
         assert "secret_value=99" in output
@@ -209,9 +207,8 @@ def test_tui_collapse_defaults_and_thinking_config_commands(
         shown = record_panels(tui)
         tui.run()
 
-        output = out.getvalue()
-        assert "Thinking effort set to high." in output
-        assert "Preserve thinking enabled." in output
+        assert tui.config.thinking_effort == "high"
+        assert tui.config.preserve_thinking is True
         assert shown[0][0] == "Config"
         assert str(cfg_dir) in shown[0][1]
         frame = tui._last_frame_plain
@@ -326,8 +323,7 @@ def test_tui_tab_enter_completion_and_model_switch_refreshes_thinking_caps(
         tui.run()
 
         output = out.getvalue()
-        assert "Thinking effort set to xhigh." in output
-        assert "Preserve thinking disabled." in output
+        assert tui.config.preserve_thinking is False
         assert (
             "Unsupported effort 'medium'; supported for this model: "
             "low, high, xhigh." in output
@@ -401,6 +397,81 @@ def test_handle_slash_exit_unknown_and_single_mode_unload() -> None:
             "/unload is only available in router mode." in e.text
             for e in tui._chat_entries
         )
+
+
+def test_setting_confirmations_go_to_the_notice_not_the_chat() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.thinking_caps = ThinkingCaps(
+            known=True,
+            supports_thinking=True,
+            supports_preserve_reasoning=True,
+            effort_levels=("low", "high"),
+        )
+        expected = [
+            ("/thinking on", "Thinking enabled."),
+            ("/thinking off", "Thinking disabled."),
+            ("/thinking default", "Thinking reset to server defaults."),
+            ("/thinking effort high", "Thinking effort set to high."),
+            ("/thinking low", "Thinking effort set to low."),
+            ("/thinking effort default", "Thinking effort reset to default."),
+            ("/thinking preserve on", "Preserve thinking enabled."),
+            ("/thinking preserve off", "Preserve thinking disabled."),
+            (
+                "/thinking preserve default",
+                "Preserve thinking reset to server default.",
+            ),
+            ("/tools off", "Agent tools disabled (chat-only mode)."),
+            ("/tools on", "Agent tools enabled."),
+            (
+                "/readonly on",
+                "Read-only mode enabled (file writes and shell disabled).",
+            ),
+            ("/readonly", "Read-only mode disabled (all tools available)."),
+            ("/todo clear", "Todo list cleared."),
+            ("/todo", "No active todo items."),
+            ("/context summary", "No compaction summary in current context."),
+            ("/unload model-a", "Unloaded model-a."),
+        ]
+        for cmd, notice in expected:
+            tui._hint_notice = None
+            assert handle_slash(tui, cmd, lambda: ("eof", "")) is True
+            assert tui._hint_notice == notice, cmd
+        assert tui._chat_entries == []
+
+
+def test_command_errors_stay_in_the_chat() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        tui.thinking_caps = ThinkingCaps(known=True, supports_thinking=False)
+        for cmd in ("/thinking on", "/readonly maybe"):
+            assert handle_slash(tui, cmd, lambda: ("eof", "")) is True
+        assert tui._hint_notice is None
+        texts = [e.text for e in tui._chat_entries]
+        assert any("Thinking is not supported by the active model." in t for t in texts)
+        assert any("Usage: /readonly [on|off]" in t for t in texts)
 
 
 def test_props_without_model_in_router_mode_does_not_crash() -> None:
@@ -539,7 +610,6 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
         tui.run()
 
         output = out.getvalue()
-        assert "Read-only mode enabled" in output
         assert [title for title, _body in shown] == [
             "Config",
             "Agent tools (enabled, read-only)",
@@ -547,7 +617,6 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
         ]
         assert "read_only=on" in shown[0][1]
         assert "Usage: /readonly [on|off]" in output
-        assert "Read-only mode disabled" in output
         tools_body = shown[2][1]
         assert "read_file [read]:" in tools_body
         assert "write_file [write]:" in tools_body
