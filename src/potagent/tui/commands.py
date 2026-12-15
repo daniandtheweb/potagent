@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import textwrap
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
@@ -14,12 +15,22 @@ from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
 from potagent.sessions import resolve_session_path
 from potagent.tui.completions import (
+    SLASH_COMMANDS,
     available_effort_levels,
     parse_index,
     resolve_model_arg,
 )
 from potagent.tui.overlay import panel_text_width
-from potagent.ui.ansi import DIM, RED, YELLOW, truncate_display
+from potagent.ui.ansi import (
+    CYAN,
+    DIM,
+    RED,
+    RESET,
+    YELLOW,
+    display_width,
+    pad_display,
+    truncate_display,
+)
 from potagent.ui.panels import style_context_lines
 
 if TYPE_CHECKING:
@@ -280,18 +291,37 @@ def _cmd_thinking(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     tui._append_chat(tui._c(YELLOW, thinking_usage_text(caps)), "")
 
 
-def _cmd_help(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
-    tui._append_chat(
-        tui._c(
-            DIM,
-            "Commands: /model [id|#] • /unload <id|#> • "
-            "/tools [on|off] • /readonly [on|off] • /thinking • /config • /props • "
-            "/tree [id] • /resume [id] • /clear (/new) • "
-            "/todo [clear] • /compact [focus] • /context [summary|full|#] • "
-            "/exit",
-        ),
-        "",
-    )
+def help_table(text_width: int, *, use_color: bool) -> str:
+    """
+    Every slash command as a row of three aligned columns: the name, the
+    arguments and the description, which wraps under itself and ends with
+    the command's aliases.
+    """
+    name_w = max(display_width(cmd.name) for cmd in SLASH_COMMANDS)
+    args_w = max(display_width(cmd.args) for cmd in SLASH_COMMANDS)
+    # Two spaces between columns
+    desc_x = name_w + 2 + args_w + 2
+    desc_w = max(20, text_width - desc_x)
+    cyan = CYAN if use_color else ""
+    dim = DIM if use_color else ""
+    rst = RESET if use_color else ""
+    rows: list[str] = []
+    for cmd in SLASH_COMMANDS:
+        desc = cmd.description
+        if cmd.aliases:
+            desc += f" • also {', '.join(cmd.aliases)}"
+        desc_lines = textwrap.wrap(desc, desc_w) or [""]
+        name_cell = f"{cyan}{pad_display(cmd.name, name_w)}{rst}"
+        args_cell = f"{dim}{pad_display(cmd.args, args_w)}{rst}"
+        rows.append(f"{name_cell}  {args_cell}  {desc_lines[0]}".rstrip())
+        rows.extend(f"{' ' * desc_x}{line}" for line in desc_lines[1:])
+    return "\n".join(rows)
+
+
+def _cmd_help(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
+    cols, _ = tui._get_size()
+    body = help_table(panel_text_width(cols), use_color=tui._use_color)
+    tui._show_panel("Commands", body, next_key)
 
 
 def _cmd_todo(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:

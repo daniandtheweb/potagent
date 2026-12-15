@@ -16,11 +16,14 @@ from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import ModelProps, ThinkingCaps
 from potagent.tui.app import InlineTUI
 from potagent.tui.commands import (
+    _COMMANDS,
     format_bool_opt,
     handle_slash,
     thinking_caps_lines,
     thinking_usage_text,
 )
+from potagent.tui.completions import SLASH_COMMANDS
+from potagent.ui.ansi import display_width
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text, record_panels
 
@@ -472,6 +475,42 @@ def test_command_errors_stay_in_the_chat() -> None:
         texts = [e.text for e in tui._chat_entries]
         assert any("Thinking is not supported by the active model." in t for t in texts)
         assert any("Usage: /readonly [on|off]" in t for t in texts)
+
+
+def test_help_lists_every_command_in_aligned_columns() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        shown = record_panels(tui)
+        assert handle_slash(tui, "/help", lambda: ("eof", "")) is True
+
+    [(title, body)] = shown
+    assert title == "Commands"
+    rows = body.split("\n")
+    words = set(body.split())
+    # Every name the commands answer to, handled in the table or by
+    # handle_slash itself, is in the help.
+    for name in [*_COMMANDS, "/compact", "/exit", "/quit"]:
+        assert name in words, name
+    desc_col = rows[0].index("Select and load")
+    for cmd in SLASH_COMMANDS:
+        row = next(r for r in rows if r.startswith(f"{cmd.name} "))
+        # The description starts in the same column on every row.
+        assert row[desc_col - 1] == " ", cmd.name
+        assert row[desc_col:].split()[0] == cmd.description.split()[0], cmd.name
+        if cmd.args:
+            assert cmd.args in row
+    assert all(display_width(row) <= 96 for row in rows)
 
 
 def test_props_without_model_in_router_mode_does_not_crash() -> None:

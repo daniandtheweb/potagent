@@ -52,6 +52,8 @@ class SlashCommand:
     name: str
     args: str
     description: str
+    # Other names that run the same command, shown in /help but not completed
+    aliases: tuple[str, ...] = ()
 
 
 SLASH_COMMANDS: tuple[SlashCommand, ...] = (
@@ -62,16 +64,23 @@ SLASH_COMMANDS: tuple[SlashCommand, ...] = (
         "/readonly",
         "[on|off]",
         "Toggle read-only mode (disable file writes and shell)",
+        aliases=("/read-only",),
     ),
     SlashCommand(
         "/thinking",
         "[on|off|effort|preserve]",
         "View or change thinking mode, effort, and preservation",
+        aliases=("/think",),
     ),
     SlashCommand("/config", "", "Show active config paths and settings"),
     SlashCommand("/props", "", "Show active model context and slot properties"),
     SlashCommand("/tree", "[id]", "Browse or jump to a previous conversation state"),
-    SlashCommand("/resume", "[id]", "Browse or resume a saved chat session"),
+    SlashCommand(
+        "/resume",
+        "[id]",
+        "Browse or resume a saved chat session",
+        aliases=("/sessions",),
+    ),
     SlashCommand(
         "/clear",
         "",
@@ -86,7 +95,7 @@ SLASH_COMMANDS: tuple[SlashCommand, ...] = (
         "Inspect messages and summary currently in context",
     ),
     SlashCommand("/help", "", "Show available commands"),
-    SlashCommand("/exit", "", "Exit Potagent"),
+    SlashCommand("/exit", "", "Exit Potagent", aliases=("/quit",)),
 )
 
 
