@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from potagent.providers.types import ModelInfo
 from potagent.ui.ansi import (
+    CYAN,
+    RESET,
+    REV_OFF,
+    REV_ON,
     display_width,
     strip_ansi,
     wrap_ansi_lines,
@@ -14,7 +18,14 @@ from potagent.ui.pickers import (
     render_model_picker,
 )
 from potagent.ui.prompt import PromptBuffer
-from potagent.ui.screen import render_full_screen
+from potagent.ui.screen import (
+    HIDE_CURSOR,
+    SHOW_CURSOR,
+    Overlay,
+    place_overlay,
+    render_full_screen,
+)
+from potagent.ui.selection import RowMeta, Selection
 
 
 def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
@@ -83,3 +94,104 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
     assert p_col >= 11
     for line in p_lines:
         assert display_width(line) <= 60
+
+
+def _frame_rows(frame: str) -> list[str]:
+    """The drawn rows of a frame, without the escape codes around them."""
+    body = frame.split("\033[H", 1)[1].split("\033[?25", 1)[0]
+    return [row.removesuffix("\033[K") for row in body.split("\n")]
+
+
+def _render_with_overlay(
+    overlay: Overlay | None, selection: Selection | None = None
+) -> tuple[str, list[str], list[RowMeta]]:
+    chat = [f"{CYAN}{'chat row ' + str(i):<30}{RESET}" for i in range(8)]
+    frame, _, plain, meta = render_full_screen(
+        chat,
+        ["prompt", "status"],
+        bottom_cursor_row=0,
+        bottom_cursor_col=3,
+        cols=30,
+        rows=10,
+        selection=selection,
+        chat_meta=[RowMeta(min_col=2) for _ in chat],
+        overlay=overlay,
+    )
+    return frame, plain, meta
+
+
+_BOX = Overlay(
+    lines=["╭────────╮", "│ hello  │", "╰────────╯"],
+    metas=[
+        RowMeta(min_col=1, max_col=0),
+        RowMeta(min_col=2, max_col=7, code_block_id="panel"),
+        RowMeta(min_col=1, max_col=0, copy_span=(2, 7)),
+    ],
+    top=3,
+    left=10,
+)
+
+
+def test_overlay_is_drawn_over_the_chat_with_chat_on_both_sides() -> None:
+    plain_frame, plain_plain, plain_meta = _render_with_overlay(None)
+    frame, plain, meta = _render_with_overlay(_BOX)
+
+    rows, plain_rows = _frame_rows(frame), _frame_rows(plain_frame)
+    for i in (0, 1, 2, 6, 7, 8, 9):
+        assert rows[i] == plain_rows[i]
+        assert plain[i] == plain_plain[i]
+        assert meta[i] == plain_meta[i]
+
+    assert plain[3] == "chat row 3╭────────╮          "
+    assert plain[4] == "chat row 4│ hello  │          "
+    assert plain[5] == "chat row 5╰────────╯          "
+    # The chat keeps its colour on the right of the box.
+    assert rows[4].endswith(f"{RESET}{CYAN}          {RESET}")
+    assert [strip_ansi(row) for row in rows] == plain
+
+
+def test_overlay_metas_move_to_screen_columns() -> None:
+    _, _, meta = _render_with_overlay(_BOX)
+    assert meta[4] == RowMeta(min_col=12, max_col=17, code_block_id="panel")
+    assert meta[5].copy_span == (12, 17)
+
+
+def test_selection_over_an_overlay_stays_inside_the_box() -> None:
+    frame, _, _ = _render_with_overlay(_BOX, Selection(4, 0, 4, 29))
+    row = _frame_rows(frame)[4]
+    assert REV_ON in row
+    selected = row.split(REV_ON, 1)[1].split(REV_OFF, 1)[0]
+    assert strip_ansi(selected) == "hello "
+
+
+def test_overlay_never_covers_the_footer() -> None:
+    tall = Overlay(
+        lines=[f"box {i}" for i in range(6)],
+        metas=[RowMeta() for _ in range(6)],
+        top=5,
+        left=0,
+    )
+    _, plain, _ = _render_with_overlay(tall)
+    assert [row[:5] for row in plain[5:8]] == ["box 0", "box 1", "box 2"]
+    assert plain[8:] == ["prompt", "status"]
+
+
+def test_overlay_cursor_moves_or_hides_the_cursor() -> None:
+    frame, _, _ = _render_with_overlay(None)
+    assert frame.endswith(f"{SHOW_CURSOR}\033[9;3H\033[?2026l")
+
+    frame, _, _ = _render_with_overlay(_BOX)
+    assert frame.endswith(f"{HIDE_CURSOR}\033[9;3H\033[?2026l")
+
+    with_field = Overlay(_BOX.lines, _BOX.metas, top=3, left=10, cursor=(1, 4))
+    frame, _, _ = _render_with_overlay(with_field)
+    assert frame.endswith(f"{SHOW_CURSOR}\033[5;14H\033[?2026l")
+
+
+def test_place_overlay_centres_the_box_in_the_chat_area() -> None:
+    assert place_overlay(4, 20, cols=80, chat_height=20) == (8, 30)
+    # Odd space leaves the extra row or column below and on the right.
+    assert place_overlay(3, 21, cols=80, chat_height=20) == (8, 29)
+    # A box bigger than the space starts at the top left corner.
+    assert place_overlay(30, 100, cols=80, chat_height=20) == (0, 0)
+    assert place_overlay(4, 20, cols=80, chat_height=0) == (0, 30)
