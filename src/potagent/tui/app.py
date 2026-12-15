@@ -9,7 +9,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -388,8 +388,14 @@ class InlineTUI:
     def _build_status_bar(self) -> StatusBar:
         return tui_view.build_status_bar(self)
 
-    def _render_frame(self, bottom_lines: list[str], c_row: int, c_col: int) -> None:
-        tui_view.render_frame(self, bottom_lines, c_row, c_col)
+    def _render_frame(
+        self,
+        bottom_lines: list[str],
+        c_row: int,
+        c_col: int,
+        menu_lines: Sequence[str] = (),
+    ) -> None:
+        tui_view.render_frame(self, bottom_lines, c_row, c_col, menu_lines)
 
     def _draw_footer(self) -> None:
         tui_view.draw_footer(self)

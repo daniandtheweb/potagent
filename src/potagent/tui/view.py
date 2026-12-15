@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
@@ -53,7 +53,7 @@ from potagent.ui.panels import (
     render_context_panel,
     render_tool_block,
 )
-from potagent.ui.screen import render_full_screen
+from potagent.ui.screen import Overlay, render_full_screen
 from potagent.ui.selection import RowMeta, clip_selection_start
 
 if TYPE_CHECKING:
@@ -633,8 +633,13 @@ def render_frame(
     bottom_lines: list[str],
     c_row: int,
     c_col: int,
+    menu_lines: Sequence[str] = (),
 ) -> None:
-    """Render and flush a full terminal frame safely under the render lock."""
+    """
+    Render and flush a full terminal frame safely under the render lock.
+    menu_lines are drawn over the bottom of the chat, so showing them does
+    not move the chat.
+    """
     with tui._render_lock:
         cols, rows = tui._get_size()
         chat_height = max(0, max(1, rows) - len(bottom_lines))
@@ -666,7 +671,8 @@ def render_frame(
             scroll_offset=tui._scroll_offset,
             selection=selection,
             chat_meta=chat_meta,
-            overlay=overlay_frame(tui, cols, chat_height),
+            overlay=overlay_frame(tui, cols, chat_height)
+            or _menu_overlay(menu_lines, chat_height),
         )
         tui._scroll_offset = offset
         _record_scroll_anchor(tui, chunks, len(wrapped_chat))
@@ -674,6 +680,23 @@ def render_frame(
         tui._last_frame_meta = frame_meta
         tui.out.write(frame)
         tui.out.flush()
+
+
+def _menu_overlay(menu_lines: Sequence[str], chat_height: int) -> Overlay | None:
+    """
+    The slash-command menu on the last rows of the chat, just above the
+    prompt box. Its rows can't be selected, as the chat under them is hidden.
+    """
+    if not menu_lines:
+        return None
+    hidden = RowMeta(min_col=1, max_col=0)
+    return Overlay(
+        list(menu_lines),
+        [hidden] * len(menu_lines),
+        top=chat_height - len(menu_lines),
+        left=0,
+        keep_cursor=True,
+    )
 
 
 def _ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
@@ -724,9 +747,9 @@ def draw_footer(tui: InlineTUI) -> None:
     status_lines = render_status_bar(
         tui._build_status_bar(), width=cols, use_color=use_color
     )
-    lines = [*todo_lines, *menu_lines, *box_lines, *status_lines]
-    c_row = len(todo_lines) + len(menu_lines) + box_row
-    tui._render_frame(lines, c_row, c_col)
+    lines = [*todo_lines, *box_lines, *status_lines]
+    c_row = len(todo_lines) + box_row
+    tui._render_frame(lines, c_row, c_col, menu_lines)
 
 
 def finalize_stream_code_blocks(

@@ -18,7 +18,9 @@ class Overlay:
     left are its 0-based screen position, and metas use the box's own
     columns. cursor is a (row, col) in the box, with a 0-based row and a
     1-based column like the footer's; None hides the cursor, so all the
-    attention is on the box.
+    attention is on the box. keep_cursor leaves the cursor in the footer
+    instead, for rows such as the slash-command menu that help the prompt
+    rather than take the keys.
     """
 
     lines: list[str]
@@ -26,6 +28,7 @@ class Overlay:
     top: int
     left: int
     cursor: tuple[int, int] | None = None
+    keep_cursor: bool = False
 
 
 def place_overlay(
@@ -147,11 +150,12 @@ def render_full_screen(
     cur_row = chat_height + c_row_offset + 1
     cur_col = bottom_cursor_col
     cursor_shown = SHOW_CURSOR
-    if overlay is not None and overlay.cursor is not None:
-        cur_row = overlay.top + overlay.cursor[0] + 1
-        cur_col = overlay.left + overlay.cursor[1]
-    elif overlay is not None:
-        cursor_shown = HIDE_CURSOR
+    if overlay is not None and not overlay.keep_cursor:
+        if overlay.cursor is not None:
+            cur_row = overlay.top + overlay.cursor[0] + 1
+            cur_col = overlay.left + overlay.cursor[1]
+        else:
+            cursor_shown = HIDE_CURSOR
     abs_row = max(1, min(safe_rows, cur_row))
     abs_col = max(1, min(safe_cols, cur_col))
     body = "\n".join(rendered_rows)

@@ -353,6 +353,45 @@ def test_esc_hides_completions_until_the_prompt_changes() -> None:
         assert tui._prompt.text == items[0].insert_text
 
 
+def test_command_menu_is_drawn_over_the_chat_without_moving_it() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+        for i in range(40):
+            tui._append_chat(f"chat line {i}")
+        tui._draw_footer()
+        chat_height = tui._chat_height
+        before = list(tui._last_frame_plain)
+
+        tui._process_key("char", "/", lambda: ("eof", ""), poll_stdin=False)
+        tui._draw_footer()
+        frame = tui._last_frame_plain
+        n_menu = len(active_completions(tui)[:6]) + 1
+
+        # The chat keeps its height and its rows; the menu covers its
+        # last rows, right above the prompt box.
+        assert tui._chat_height == chat_height
+        menu_top = chat_height - n_menu
+        assert frame[:menu_top] == before[:menu_top]
+        assert frame[menu_top] == "─" * 100
+        assert frame[menu_top + 1].startswith(f" {USER_MARKER} /model")
+        assert "╭" in frame[chat_height]
+        # The cursor stays in the prompt, after the "/".
+        assert tui.out.getvalue().endswith(f"\033[{chat_height + 2};4H\033[?2026l")
+        # The menu rows can't be selected.
+        assert tui._last_frame_meta[menu_top + 1].max_col == 0
+
+
 def test_assistant_marker_appears_once_per_llm_turn() -> None:
     with _mock_server("single") as (url, _state):
         client = LlamaClient(url)

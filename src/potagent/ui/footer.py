@@ -1,5 +1,6 @@
 """The footer: the area under the chat, drawn top to bottom as the todo
-list, the slash-command menu, the prompt box and the status bar."""
+list, the prompt box and the status bar; and the slash-command menu, which
+is drawn over the chat just above the prompt box."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from potagent.ui.ansi import (
     GREEN,
     RED,
     RESET,
+    USER_MARKER,
     YELLOW,
     display_width,
     format_compact_tokens,
@@ -133,13 +135,15 @@ def render_command_menu(
     max_rows: int = 6,
     use_color: bool = True,
 ) -> list[str]:
-    """The slash-command menu above the prompt box, the selected item marked.
-
+    """
+    The slash-command menu drawn over the bottom of the chat, just above the
+    prompt box: a rule, then one full-width row per item, so no chat text
+    shows beside them. The selected item is marked like the user's messages.
     Only max_rows items show, scrolled to keep the selected one in view.
     """
     if not completions:
         return []
-    box_w = max(20, width)
+    box_w = max(1, width)
     dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
     sel = selected
@@ -155,19 +159,20 @@ def render_command_menu(
     label_w = min(max_lbl, max(12, box_w // 2))
     det_max = max(0, box_w - 4 - label_w - 2)
 
-    out: list[str] = []
+    out = [f"{GRAY}{'─' * box_w}{rst}" if use_color else "─" * box_w]
     for idx in range(c_start, c_end):
         item = completions[idx]
         lbl_pad = pad_display(truncate_display(item.label, label_w), label_w)
         det = truncate_display(item.detail, det_max)
         if idx == sel:
             if use_color:
-                preview = f" {CYAN}>{rst} {CYAN}{BOLD}{lbl_pad}{rst}  {det}"
+                marker = f"{BOLD}{CYAN}{USER_MARKER}{rst}"
+                preview = f" {marker} {CYAN}{BOLD}{lbl_pad}{rst}  {det}"
             else:
-                preview = f" > {lbl_pad}  {det}"
+                preview = f" {USER_MARKER} {lbl_pad}  {det}"
         else:
             preview = f"   {dim_c}{lbl_pad}  {det}{rst}"
-        out.append(preview)
+        out.append(pad_display(preview, box_w))
     return out
 
 

@@ -4,12 +4,8 @@ from __future__ import annotations
 
 from potagent.providers.types import ModelInfo, ThinkingCaps
 from potagent.tui.completions import CompletionMenu, get_completions
-from potagent.ui.ansi import (
-    display_width,
-    strip_ansi,
-)
+from potagent.ui.ansi import USER_MARKER, display_width, strip_ansi
 from potagent.ui.footer import (
-    CompletionItem,
     StatusBar,
     render_command_menu,
     render_prompt_box,
@@ -79,38 +75,33 @@ def test_slash_completions_and_prompt_preview() -> None:
 
     status = StatusBar(model_section="model-a [router]")
 
-    def _footer(
-        buf: PromptBuffer, items: list[CompletionItem], selected: int, ghost: str = ""
-    ) -> tuple[list[str], int, int]:
-        # Stacked as draw_footer does: menu, prompt box, status bar
-        menu = render_command_menu(items, selected, width=70)
+    def _footer(buf: PromptBuffer, ghost: str = "") -> tuple[list[str], int, int]:
+        # As draw_footer stacks it: the menu is drawn over the chat instead
         box, box_row, col = render_prompt_box(buf, width=70, ghost_text=ghost)
-        lines = [*menu, *box, *render_status_bar(status, width=70)]
-        return lines, len(menu) + box_row, col
+        return [*box, *render_status_bar(status, width=70)], box_row, col
 
     buf = PromptBuffer()
     buf.insert("/m")
-    lines, c_row, c_col = _footer(buf, mo, 0, "odel")
-    assert c_row == 2
+    lines, c_row, c_col = _footer(buf, "odel")
+    assert c_row == 1
     assert c_col == 5  # right after "/m" inside "│ /m"
-    assert "/model [id|#]" in strip_ansi(lines[0])
-    assert "╭" in strip_ansi(lines[1])
-    assert "/model" in strip_ansi(lines[2])  # ghost text rendered
-    assert "╰" in strip_ansi(lines[3])
+    assert "╭" in strip_ansi(lines[0])
+    assert "/model" in strip_ansi(lines[1])  # ghost text rendered
+    assert "╰" in strip_ansi(lines[2])
     assert "/models" not in "\n".join(strip_ansi(ln) for ln in lines)
     for line in lines:
         assert display_width(line) <= 70
 
-    buf_co = PromptBuffer()
-    buf_co.insert("/co")
-    co_lines, co_row, _ = _footer(buf_co, co, 1)
-    assert co_row == len(co) + 1
-    assert "/config" in strip_ansi(co_lines[0])
-    assert "/compact" in strip_ansi(co_lines[1])
-    assert "/context" in strip_ansi(co_lines[2])
-    assert "╭" in strip_ansi(co_lines[3])
-    assert "╰" in strip_ansi(co_lines[5])
-    assert "model-a [router]" in strip_ansi(co_lines[-1])
+    # The menu: a rule, then one full-width row per item, the selected one
+    # marked like the user's messages.
+    menu = [strip_ansi(ln) for ln in render_command_menu(co, 1, width=70)]
+    assert menu[0] == "─" * 70
+    assert "/config" in menu[1]
+    assert menu[2].startswith(f" {USER_MARKER} /compact")
+    assert "/context" in menu[3]
+    assert all(display_width(row) == 70 for row in menu)
+    for styled in render_command_menu(co, 1, width=70):
+        assert display_width(styled) == 70
 
 
 def test_thinking_completions_adapt_to_server_caps() -> None:
