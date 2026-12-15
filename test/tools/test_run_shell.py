@@ -112,8 +112,8 @@ def test_timeout(ws: Path) -> None:
     assert result.is_error
     assert lines == ["BEFORE"]
     assert status.startswith("[Timed out after 1 second. Full output: ")
-    assert run(ws, "true", timeout="soon").output == (
-        "Error: timeout must be a positive integer, got 'soon'"
+    assert "- timeout: expected an integer, got 'soon'" in (
+        run(ws, "true", timeout="soon").output
     )
 
 

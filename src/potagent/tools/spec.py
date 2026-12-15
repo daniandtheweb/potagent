@@ -48,6 +48,8 @@ class ToolSpec:
     handler: Callable[..., str | ToolExecutionResult]
     # Selection rules surfaced in the system prompt's tool-usage section
     guidelines: tuple[str, ...] = ()
+    # Fixes the arguments before they are checked against parameters
+    prepare: Callable[[dict[str, Any]], dict[str, Any]] | None = None
     risk: ToolRisk = "read"
     supports_cancel: bool = False
     supports_output_stream: bool = False

@@ -8,7 +8,6 @@ from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import positive_int_arg
 from potagent.tools.paths import display_path
 from potagent.tools.search.ripgrep import find_rg, stream_rg
 from potagent.tools.search.shared import (
@@ -170,36 +169,22 @@ def _entries(
             before.append(line)
 
 
-def _int_arg(args: dict[str, Any], name: str) -> int:
-    """An optional integer argument that must be 0 or more."""
-    raw = args.get(name) or 0
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be 0 or more, got {raw!r}") from None
-    if value < 0:
-        raise ValueError(f"{name} must be 0 or more, got {value}")
-    return value
-
-
 def _run_grep(
     root: Path,
     args: dict[str, Any],
     *,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> str | ToolExecutionResult:
-    pattern = str(args["pattern"])
+    pattern = args["pattern"]
     if not pattern:
         raise ValueError("pattern must not be empty")
-    literal = bool(args.get("literal", False))
-    context = _int_arg(args, "context")
-    limit = positive_int_arg(args, "limit") or DEFAULT_LIMIT
-    target, shown = resolve_search_path(
-        root, str(args.get("path") or "."), files_allowed=True
-    )
+    literal = args["literal"]
+    context = args["context"]
+    limit = args["limit"]
+    target, shown = resolve_search_path(root, args["path"], files_allowed=True)
     # Smart case, as in glob; escapes such as "\S" are not capitals
     letters = pattern if literal else re.sub(r"\\.", "", pattern)
-    ignore_case = bool(args.get("ignore_case", False)) or smart_case(letters)
+    ignore_case = args["ignore_case"] or smart_case(letters)
 
     if target.is_dir():
         folder = target
@@ -209,7 +194,7 @@ def _run_grep(
             return f"{shown} is a binary file; grep skips binary files."
         folder = target.parent
         names = [target.name]
-    raw_glob = str(args.get("glob") or "").strip()
+    raw_glob = args.get("glob", "").strip()
     keep = path_filter(raw_glob, folder, shown, label="glob") if raw_glob else None
 
     rg = find_rg()
@@ -287,6 +272,7 @@ def make_grep_tool(root: Path) -> ToolSpec:
                         "File or folder to search, relative to the workspace or "
                         "absolute (default: the workspace)."
                     ),
+                    "default": ".",
                 },
                 "glob": {
                     "type": "string",
@@ -298,17 +284,23 @@ def make_grep_tool(root: Path) -> ToolSpec:
                 "ignore_case": {
                     "type": "boolean",
                     "description": "Ignore case even if the pattern has capitals.",
+                    "default": False,
                 },
                 "literal": {
                     "type": "boolean",
                     "description": "Search for the pattern as plain text, not a regex.",
+                    "default": False,
                 },
                 "context": {
                     "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
                     "description": "Lines to show before and after each match.",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
+                    "default": DEFAULT_LIMIT,
                     "description": (
                         f"Maximum number of matches to show (default {DEFAULT_LIMIT})."
                     ),

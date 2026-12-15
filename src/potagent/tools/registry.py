@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
+from potagent.tools.arguments import ArgumentError, check_arguments
 from potagent.tools.files.edit_file import make_edit_file_tool
 from potagent.tools.files.list_dir import make_list_dir_tool
 from potagent.tools.files.read_file import make_read_file_tool
@@ -40,6 +42,14 @@ class ToolRegistry:
     def register(self, spec: ToolSpec) -> None:
         """Register or replace a tool specification."""
         self._tools[spec.name] = spec
+
+    def _unknown_tool(self, name: str) -> str:
+        """The error for a tool that doesn't exist, with the likeliest meant one."""
+        names = [spec.name for spec in self.list_tools()]
+        message = f"Error: unknown tool {name!r}."
+        if close := difflib.get_close_matches(name.lower(), names, n=1, cutoff=0.6):
+            message += f" Did you mean {close[0]}?"
+        return f"{message} Tools: {', '.join(names)}"
 
     def list_tools(self) -> list[ToolSpec]:
         """Return active tools in registration order (read-only omits write/exec)."""
@@ -85,28 +95,20 @@ class ToolRegistry:
         """Parse JSON arguments and invoke the named tool safely."""
         spec = self._tools.get(name)
         if spec is None:
-            return ToolExecutionResult(f"Error: unknown tool {name!r}", is_error=True)
+            return ToolExecutionResult(self._unknown_tool(name), is_error=True)
         if self.read_only and spec.risk != "read":
             return ToolExecutionResult(
                 f"Error: tool {name!r} is disabled in read-only mode",
                 is_error=True,
             )
 
-        raw = arguments_raw.strip()
-        if raw:
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError as exc:
-                return ToolExecutionResult(
-                    f"Error: invalid JSON arguments: {exc}", is_error=True
-                )
-            if not isinstance(parsed, dict):
-                return ToolExecutionResult(
-                    "Error: tool arguments must be a JSON object", is_error=True
-                )
-            args = parsed
-        else:
-            args = {}
+        try:
+            args = _parse_arguments(arguments_raw)
+            if spec.prepare is not None:
+                args = spec.prepare(args)
+            args = check_arguments(spec.name, spec.parameters, args)
+        except ArgumentError as exc:
+            return ToolExecutionResult(f"Error: {exc}", is_error=True)
 
         handler_kwargs: dict[str, Any] = {}
         if spec.supports_cancel:
@@ -126,6 +128,22 @@ class ToolRegistry:
         if is_cancelled is None or spec.supports_cancel:
             return _call()
         return _call_abandonable(_call, is_cancelled)
+
+
+def _parse_arguments(raw: str) -> dict[str, Any]:
+    """The arguments of a call as a dict; ArgumentError when they aren't one."""
+    if not raw.strip():
+        return {}
+    try:
+        parsed = json.loads(raw)
+        # Some models encode the arguments twice, as a JSON string
+        if isinstance(parsed, str):
+            parsed = json.loads(parsed)
+    except json.JSONDecodeError as exc:
+        raise ArgumentError(f"invalid JSON arguments: {exc}") from None
+    if not isinstance(parsed, dict):
+        raise ArgumentError("tool arguments must be a JSON object")
+    return parsed
 
 
 def _call_abandonable(

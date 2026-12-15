@@ -6,7 +6,6 @@ from collections.abc import Callable, Generator
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import positive_int_arg
 from potagent.tools.paths import display_path
 from potagent.tools.search.ripgrep import find_rg, stream_rg
 from potagent.tools.search.shared import (
@@ -43,11 +42,9 @@ def _run_glob(
     *,
     is_cancelled: Callable[[], bool] | None = None,
 ) -> str | ToolExecutionResult:
-    limit = positive_int_arg(args, "limit") or DEFAULT_LIMIT
-    folder, shown = resolve_search_path(
-        root, str(args.get("path") or "."), files_allowed=False
-    )
-    pattern = str(args["pattern"]).strip()
+    limit = args["limit"]
+    folder, shown = resolve_search_path(root, args["path"], files_allowed=False)
+    pattern = args["pattern"].strip()
     matches = path_filter(pattern, folder, shown)
 
     # Both ways of listing files share one matcher, so a pattern means the
@@ -105,9 +102,12 @@ def make_glob_tool(root: Path) -> ToolSpec:
                         "Folder to search, relative to the workspace or absolute "
                         "(default: the workspace)."
                     ),
+                    "default": ".",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
+                    "default": DEFAULT_LIMIT,
                     "description": (
                         f"Maximum number of paths to return (default {DEFAULT_LIMIT})."
                     ),

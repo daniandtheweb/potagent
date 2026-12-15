@@ -1,10 +1,9 @@
-"""Shared argument and glob helpers for the tools."""
+"""Shared glob helpers for the tools."""
 
 from __future__ import annotations
 
 import functools
 import re
-from typing import Any
 
 # Far more alternatives than a real "{a,b}" glob needs
 MAX_BRACE_PATTERNS = 1_000
@@ -24,20 +23,6 @@ DEFAULT_IGNORE_DIRS = frozenset(
         ".tox",
     }
 )
-
-
-def positive_int_arg(args: dict[str, Any], name: str) -> int | None:
-    """An optional integer argument that must be 1 or more."""
-    raw = args.get(name)
-    if raw is None:
-        return None
-    try:
-        value = int(raw)
-    except (TypeError, ValueError):
-        raise ValueError(f"{name} must be a positive integer, got {raw!r}") from None
-    if value < 1:
-        raise ValueError(f"{name} must be a positive integer, got {value}")
-    return value
 
 
 def _translate_glob_segment(seg: str) -> str:

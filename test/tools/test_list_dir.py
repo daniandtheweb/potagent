@@ -53,9 +53,7 @@ def test_limit(ws: Path) -> None:
     ]
     # Exactly as many entries as the limit: no notice
     assert len(ls(ws, limit=5).output.splitlines()) == 5
-    assert ls(ws, limit="lots").output == (
-        "Error: limit must be a positive integer, got 'lots'"
-    )
+    assert "- limit: expected an integer, got 'lots'" in ls(ws, limit="lots").output
 
 
 def test_byte_limit(ws: Path) -> None:

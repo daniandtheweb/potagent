@@ -13,7 +13,6 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import positive_int_arg
 from potagent.tools.spec import ToolExecutionResult, ToolSpec
 
 # The same tail as pi
@@ -148,8 +147,8 @@ def _run_shell(
     is_cancelled: Callable[[], bool] | None = None,
     on_output: Callable[[str], None] | None = None,
 ) -> ToolExecutionResult:
-    command = str(args["command"])
-    timeout = positive_int_arg(args, "timeout")
+    command = args["command"]
+    timeout = args.get("timeout")
 
     # The full output is kept, so a cut-off result never means running again
     with tempfile.NamedTemporaryFile(
@@ -202,6 +201,7 @@ def make_run_shell_tool(root: Path) -> ToolSpec:
                 },
                 "timeout": {
                     "type": "integer",
+                    "minimum": 1,
                     "description": "Seconds to let it run before stopping it.",
                 },
             },

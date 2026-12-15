@@ -121,16 +121,16 @@ def test_no_item_cap_and_duplicates_kept(reg: ToolRegistry) -> None:
 @pytest.mark.parametrize(
     ("args", "message"),
     [
-        ({}, 'todo_write requires "todos": a list of {"content", "status"} items'),
-        ({"todos": "soon"}, '"todos" must be a list of {"content", "status"} items'),
-        ({"todos": ["Step"]}, 'Item 1 must be an object like {"content", "status"}'),
+        ({}, "- todos: missing"),
+        ({"todos": "soon"}, "- todos: expected a list, got 'soon'"),
+        ({"todos": ["Step"]}, "- todos[0]: expected an object, got 'Step'"),
         (
             {"todos": [{"content": " ", "status": "pending"}]},
-            'Item 1 needs a non-empty "content"',
+            "todos[0].content must not be empty",
         ),
         (
             {"todos": [{"content": "A", "status": "bogus"}]},
-            "Item 1 has status 'bogus'; use one of: "
+            "- todos[0].status: 'bogus' is not one of: "
             "pending, in_progress, done, skipped, failed",
         ),
         (

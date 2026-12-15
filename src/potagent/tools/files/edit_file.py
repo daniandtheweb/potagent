@@ -74,11 +74,11 @@ def _diff(before: str, after: str) -> str:
 
 
 def _run_edit_file(root: Path, args: dict[str, Any]) -> str:
-    raw_path = str(args["path"])
+    raw_path = args["path"]
     # Line breaks are matched as "\n"; the file's own endings are kept
-    old_string = str(args["old_string"]).replace("\r\n", "\n")
-    new_string = str(args["new_string"]).replace("\r\n", "\n")
-    replace_all = bool(args.get("replace_all", False))
+    old_string = args["old_string"].replace("\r\n", "\n")
+    new_string = args["new_string"].replace("\r\n", "\n")
+    replace_all = args["replace_all"]
     if not old_string:
         raise ValueError(
             "old_string must not be empty. Use write_file to create or overwrite "
@@ -181,6 +181,7 @@ def make_edit_file_tool(root: Path) -> ToolSpec:
                 "replace_all": {
                     "type": "boolean",
                     "description": "Replace every match of old_string (default false).",
+                    "default": False,
                 },
             },
             "required": ["path", "old_string", "new_string"],

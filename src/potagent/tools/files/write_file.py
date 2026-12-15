@@ -8,14 +8,6 @@ from typing import Any
 from potagent.tools.paths import display_path, resolve_path
 from potagent.tools.spec import ToolSpec
 
-# The JSON names of the types a model can send instead of a string
-_JSON_TYPES = {
-    list: "an array",
-    dict: "an object",
-    bool: "a boolean",
-    type(None): "null",
-}
-
 
 def _count_lines(data: bytes) -> int:
     """The number of lines as read_file counts them: split on "\n" only."""
@@ -30,11 +22,8 @@ def _plural(count: int, word: str) -> str:
 
 
 def _run_write_file(root: Path, args: dict[str, Any]) -> str:
-    raw_path = str(args["path"])
+    raw_path = args["path"]
     content = args["content"]
-    if not isinstance(content, str):
-        kind = _JSON_TYPES.get(type(content), "a number")
-        raise TypeError(f"content must be a string, not {kind}.")
 
     path = resolve_path(root, raw_path)
     shown = display_path(root, path)

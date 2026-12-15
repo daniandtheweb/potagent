@@ -143,11 +143,9 @@ def test_bad_offsets_and_limits(ws: Path) -> None:
     assert read(ws, "a.txt", offset=5).output == (
         "Error: offset 5 is beyond the end of a.txt (2 lines)"
     )
-    assert read(ws, "a.txt", offset=0).output == (
-        "Error: offset must be a positive integer, got 0"
-    )
-    assert read(ws, "a.txt", limit="many").output == (
-        "Error: limit must be a positive integer, got 'many'"
+    assert "- offset: must be 1 or more, got 0" in read(ws, "a.txt", offset=0).output
+    assert "- limit: expected an integer, got 'many'" in (
+        read(ws, "a.txt", limit="many").output
     )
     # Numbers sent as strings are accepted
     assert read(ws, "a.txt", offset="2").output == "2: two"

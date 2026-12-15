@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from potagent.tools.registry import ToolRegistry, build_default_registry
@@ -187,3 +188,67 @@ def test_execute_stops_waiting_on_cancel_for_non_cancellable_tool() -> None:
     assert (ok.output, ok.is_error) == ("late result", False)
     err = reg.execute("boom", "{}", is_cancelled=lambda: False)
     assert err.is_error and "division by zero" in err.output
+
+
+def test_arguments_are_checked_before_the_tool_runs(tmp_path: Path) -> None:
+    reg = build_default_registry(tmp_path, enable_web=False)
+    (tmp_path / "a.txt").write_text("x\nx\n")
+
+    misnamed = reg.execute("read_file", '{"file_path": "a.txt"}')
+    assert misnamed.is_error
+    assert misnamed.output == (
+        "Error: Invalid arguments for read_file:\n"
+        "- path: missing\n"
+        "Unknown arguments: file_path\n"
+        "Parameters: path (string, required), offset (integer), limit (integer)"
+    )
+
+    # "false" as a string is false, not a true non-empty string
+    edit = reg.execute(
+        "edit_file",
+        '{"path": "a.txt", "old_string": "x", "new_string": "y", '
+        '"replace_all": "false"}',
+    )
+    assert edit.is_error
+    assert "matches 2 times" in edit.output
+    assert (tmp_path / "a.txt").read_text() == "x\nx\n"
+
+    shell = reg.execute("run_shell", '{"command": ["echo", "hi"]}')
+    assert "- command: expected a string, got ['echo', 'hi']" in shell.output
+
+
+def test_double_encoded_arguments_are_parsed(tmp_path: Path) -> None:
+    reg = build_default_registry(tmp_path, enable_web=False)
+    (tmp_path / "a.txt").write_text("hello\n")
+    result = reg.execute("read_file", json.dumps(json.dumps({"path": "a.txt"})))
+    assert result.output == "1: hello"
+
+
+def test_unknown_tools_get_the_likeliest_meant_one(tmp_path: Path) -> None:
+    reg = build_default_registry(tmp_path, enable_web=False)
+    tools = (
+        "Tools: list_dir, read_file, write_file, edit_file, glob, grep, todo_write, "
+        "run_shell"
+    )
+    assert reg.execute("readfile", "{}").output == (
+        f"Error: unknown tool 'readfile'. Did you mean read_file? {tools}"
+    )
+    assert reg.execute("bash", "{}").output == f"Error: unknown tool 'bash'. {tools}"
+
+
+def test_prepare_fixes_arguments_before_the_check() -> None:
+    reg = ToolRegistry()
+    reg.register(
+        ToolSpec(
+            name="echo",
+            description="Echo text",
+            parameters={
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+            },
+            prepare=lambda args: {"text": args.get("text", args.get("message"))},
+            handler=lambda args: args["text"],
+        )
+    )
+    assert reg.execute("echo", '{"message": "hi"}').output == "hi"

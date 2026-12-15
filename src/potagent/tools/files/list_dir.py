@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import positive_int_arg
 from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolSpec
 
@@ -24,8 +23,8 @@ def _entry_line(entry: os.DirEntry[str]) -> str:
 
 
 def _run_list_dir(root: Path, args: dict[str, Any]) -> str:
-    raw_path = str(args.get("path") or ".")
-    limit = positive_int_arg(args, "limit") or DEFAULT_LIMIT
+    raw_path = args["path"]
+    limit = args["limit"]
 
     folder, shown = resolve_existing(root, raw_path)
     if folder.is_file():
@@ -83,9 +82,12 @@ def make_list_dir_tool(root: Path) -> ToolSpec:
                         "Folder to list, relative to the workspace or absolute "
                         "(default: the workspace)."
                     ),
+                    "default": ".",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
+                    "default": DEFAULT_LIMIT,
                     "description": (
                         f"Maximum number of entries to show (default {DEFAULT_LIMIT})."
                     ),

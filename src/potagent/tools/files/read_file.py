@@ -14,7 +14,6 @@ from potagent.images import (
     sniff_image_mime,
     sniff_unsupported_media,
 )
-from potagent.tools.common import positive_int_arg
 from potagent.tools.paths import resolve_existing
 from potagent.tools.spec import ToolExecutionResult, ToolSpec
 
@@ -165,9 +164,9 @@ def _read_text(fh: BinaryIO, shown: str, offset: int, limit: int) -> str:
 
 
 def _run_read_file(root: Path, args: dict[str, Any]) -> str | ToolExecutionResult:
-    raw_path = str(args["path"])
-    offset = positive_int_arg(args, "offset") or 1
-    limit = min(positive_int_arg(args, "limit") or MAX_LINES, MAX_LINES)
+    raw_path = args["path"]
+    offset = args["offset"]
+    limit = min(args["limit"], MAX_LINES)
 
     target, shown = resolve_existing(root, raw_path)
     if target.is_dir():
@@ -220,10 +219,14 @@ def make_read_file_tool(root: Path) -> ToolSpec:
                 },
                 "offset": {
                     "type": "integer",
+                    "minimum": 1,
+                    "default": 1,
                     "description": "Line number to start reading from (1-based).",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
+                    "default": MAX_LINES,
                     "description": (
                         f"Maximum number of lines to read (up to {MAX_LINES})."
                     ),

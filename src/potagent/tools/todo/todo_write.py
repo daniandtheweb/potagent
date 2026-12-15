@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Sequence
 from typing import Any
 
+from potagent.tools.arguments import check_arguments
 from potagent.tools.spec import VALID_TODO_STATUSES, TodoItem, TodoStatus, ToolSpec
 
 # The status names other harnesses teach models, mapped to ours
@@ -22,49 +23,72 @@ STATUS_ALIASES: dict[str, TodoStatus] = {
 }
 # Gemini CLI calls the text "description", Codex "step"
 CONTENT_KEYS = ("content", "description", "step", "task")
-ITEM_SHAPE = 'a list of {"content", "status"} items'
+PARAMETERS: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "todos": {
+            "type": "array",
+            "description": "The full checklist, in order.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "content": {
+                        "type": "string",
+                        "description": "The step, in a few words.",
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": list(VALID_TODO_STATUSES),
+                        "description": "The step's state.",
+                    },
+                },
+                "required": ["content", "status"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["todos"],
+    "additionalProperties": False,
+}
 
 
-def _raw_todos(args: dict[str, Any]) -> list[Any]:
-    """The todos argument as a list; Codex models send it as "plan"."""
-    raw = args.get("todos", args.get("plan"))
-    if raw is None:
-        raise ValueError(f'todo_write requires "todos": {ITEM_SHAPE}')
-    # Some models send the list as a JSON string
-    if isinstance(raw, str):
-        with contextlib.suppress(json.JSONDecodeError):
-            raw = json.loads(raw)
-    if not isinstance(raw, list):
-        raise ValueError(f'"todos" must be {ITEM_SHAPE}, got {raw!r}')
-    return raw
-
-
-def _parse_item(item: Any, number: int) -> TodoItem:
-    """One checklist item, with the other harnesses' key and status names accepted."""
+def _prepare_item(item: Any) -> Any:
+    """One item with the other harnesses' key and status names turned into ours."""
     if not isinstance(item, dict):
-        raise ValueError(
-            f'Item {number} must be an object like {{"content", "status"}}'
-        )
-    content = next((item[key] for key in CONTENT_KEYS if item.get(key)), "")
-    content = str(content).strip()
-    if not content:
-        raise ValueError(f'Item {number} needs a non-empty "content"')
-    status = str(item.get("status") or "pending").strip().lower()
-    status = STATUS_ALIASES.get(status, status)
-    if status not in VALID_TODO_STATUSES:
-        raise ValueError(
-            f"Item {number} has status {status!r}; "
-            f"use one of: {', '.join(VALID_TODO_STATUSES)}"
-        )
-    return TodoItem(content=content, status=status)  # type: ignore[arg-type]
+        return item
+    content = next((item[key] for key in CONTENT_KEYS if item.get(key)), None)
+    status = item.get("status")
+    if status is None:
+        status = "pending"
+    elif isinstance(status, str):
+        status = status.strip().lower()
+        status = STATUS_ALIASES.get(status, status)
+    return {"content": content, "status": status}
+
+
+def prepare_arguments(args: dict[str, Any]) -> dict[str, Any]:
+    """todo_write's arguments as other harnesses' models send them, made ours.
+
+    Codex models send the list as "plan", and some models send it as a
+    JSON string.
+    """
+    todos = args.get("todos", args.get("plan"))
+    if isinstance(todos, str):
+        with contextlib.suppress(json.JSONDecodeError):
+            todos = json.loads(todos)
+    if isinstance(todos, list):
+        todos = [_prepare_item(item) for item in todos]
+    return {"todos": todos}
 
 
 def parse_todos(args: dict[str, Any]) -> list[TodoItem]:
-    """The checklist from todo_write's arguments; ValueError when it is invalid."""
-    items = [
-        _parse_item(item, number)
-        for number, item in enumerate(_raw_todos(args), start=1)
-    ]
+    """The checklist from checked arguments; ValueError when it is invalid."""
+    items: list[TodoItem] = []
+    for index, item in enumerate(args["todos"]):
+        content = item["content"].strip()
+        if not content:
+            raise ValueError(f"todos[{index}].content must not be empty")
+        items.append(TodoItem(content=content, status=item["status"]))
     active = [item for item in items if item.status == "in_progress"]
     if len(active) > 1:
         # The footer follows a single active step
@@ -107,8 +131,8 @@ def todos_from_messages(messages: Sequence[dict[str, Any]]) -> list[TodoItem]:
             if function.get("name") != "todo_write":
                 continue
             try:
-                args = json.loads(function.get("arguments") or "{}")
-                items = parse_todos(args)
+                args = prepare_arguments(json.loads(function.get("arguments") or "{}"))
+                items = parse_todos(check_arguments("todo_write", PARAMETERS, args))
             except (ValueError, TypeError, AttributeError):
                 # This call failed, so the one before it set the list
                 continue
@@ -138,33 +162,8 @@ def make_todo_write_tool(
             "it. Mark a step in_progress before starting it (one at a time) and done "
             "as soon as it is. Only call it when the list changes."
         ),
-        parameters={
-            "type": "object",
-            "properties": {
-                "todos": {
-                    "type": "array",
-                    "description": "The full checklist, in order.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "content": {
-                                "type": "string",
-                                "description": "The step, in a few words.",
-                            },
-                            "status": {
-                                "type": "string",
-                                "enum": list(VALID_TODO_STATUSES),
-                                "description": "The step's state.",
-                            },
-                        },
-                        "required": ["content", "status"],
-                        "additionalProperties": False,
-                    },
-                },
-            },
-            "required": ["todos"],
-            "additionalProperties": False,
-        },
+        parameters=PARAMETERS,
+        prepare=prepare_arguments,
         handler=lambda args: _run_todo_write(set_todos, args),
         guidelines=(
             "Use todo_write for tasks with 3 or more steps, not for simple ones.",

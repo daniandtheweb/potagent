@@ -68,10 +68,10 @@ def test_paths(ws: Path, tmp_path: Path) -> None:
 
 
 def test_content_must_be_a_string(ws: Path) -> None:
-    assert write(ws, "a.txt", ["a", "b"]).output == (
-        "Error: content must be a string, not an array."
-    )
-    assert (
-        write(ws, "a.txt", 3).output == "Error: content must be a string, not a number."
+    assert "- content: expected a string, got ['a', 'b']" in (
+        write(ws, "a.txt", ["a", "b"]).output
     )
     assert not (ws / "a.txt").exists()
+    # A number is taken as its text
+    assert write(ws, "a.txt", 3).output == "Created a.txt (1 line, 1 byte)"
+    assert (ws / "a.txt").read_text() == "3"
