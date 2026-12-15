@@ -24,6 +24,7 @@ from potagent.ui.ansi import (
     pad_display,
     truncate_display,
 )
+from potagent.ui.box import box_bottom, box_top
 from potagent.ui.prompt import PROMPT_TAB_WIDTH, PromptBuffer, split_image_chips
 
 
@@ -91,9 +92,8 @@ def render_todo_list(
     rst = RESET if use_color else ""
 
     title_vis = truncate_display(title, max(6, box_w - 4), suffix=" ")
-    fill = max(0, box_w - 3 - display_width(title_vis))
-    top = f"{border_c}╭─{rst}{title_c}{title_vis}{rst}{border_c}{'─' * fill}╮{rst}"
-    bottom = f"{border_c}╰{'─' * (box_w - 2)}╯{rst}"
+    top = box_top(f"{title_c}{title_vis}{rst}", box_w, use_color=use_color)
+    bottom = box_bottom(box_w, use_color=use_color)
 
     lines = [top]
     text_budget = max(4, inner_w - 2)
@@ -220,18 +220,12 @@ def render_prompt_box(
 
     title = " Prompt "
     max_notice_w = max(0, box_w - 4 - len(title) - 3)
+    # A notice too narrow to read is left out.
+    label = ""
     if notice and max_notice_w >= 4:
-        notice_vis = f" {truncate_display(notice, max_notice_w)} "
-        fill = max(0, box_w - 4 - len(title) - display_width(notice_vis))
-        top = (
-            f"{border_c}╭─{rst}{title_c}{title}{rst}"
-            f"{border_c}{'─' * fill}{rst}{dim_c}{notice_vis}{rst}"
-            f"{border_c}─╮{rst}"
-        )
-    else:
-        fill = max(0, box_w - 3 - len(title))
-        top = f"{border_c}╭─{rst}{title_c}{title}{rst}{border_c}{'─' * fill}╮{rst}"
-    bottom = f"{border_c}╰{'─' * (box_w - 2)}╯{rst}"
+        label = f" {truncate_display(notice, max_notice_w)} "
+    top = box_top(f"{title_c}{title}{rst}", box_w, label=label, use_color=use_color)
+    bottom = box_bottom(box_w, use_color=use_color)
 
     lines = [top]
     for raw_row in visible:

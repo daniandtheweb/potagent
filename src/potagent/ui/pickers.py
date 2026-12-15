@@ -25,6 +25,7 @@ from potagent.ui.ansi import (
     pad_display,
     truncate_display,
 )
+from potagent.ui.box import box_bottom, box_top
 
 
 def tree_node_icon(kind: str) -> str:
@@ -226,10 +227,9 @@ def _render_picker_box(
     dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
 
-    fill = max(0, box_w - 3 - len(title))
-    top = f"{border_c}╭─{rst}{title_c}{title}{rst}{border_c}{'─' * fill}╮{rst}"
+    top = box_top(f"{title_c}{title}{rst}", box_w, use_color=use_color)
     divider = f"{border_c}├{'─' * (box_w - 2)}┤{rst}"
-    bottom = f"{border_c}╰{'─' * (box_w - 2)}╯{rst}"
+    bottom = box_bottom(box_w, use_color=use_color)
 
     filter_prefix = "Filter: "
     q_vis = truncate_display(query, max(1, inner_w - len(filter_prefix) - 1))

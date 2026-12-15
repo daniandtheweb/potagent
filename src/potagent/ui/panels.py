@@ -25,6 +25,7 @@ from potagent.ui.ansi import (
     truncate_display,
     wrap_ansi_lines,
 )
+from potagent.ui.box import box_top
 from potagent.ui.selection import RowMeta
 
 CODE_BLOCK_MAX_HEIGHT = 14
@@ -95,27 +96,6 @@ def _render_collapsed_panel_row(
         tool_toggle_span=(CHAT_LEFT_PAD, max(CHAT_LEFT_PAD, t_end)),
     )
     return [rendered], [meta0], 0, 0
-
-
-def _box_top(
-    title_styled: str,
-    title_w: int,
-    range_lbl: str,
-    box_w: int,
-    *,
-    use_color: bool,
-) -> str:
-    """The top border of a box: its title, then the scroll range if any."""
-    pad_left = " " * CHAT_LEFT_PAD
-    border_c = GRAY if use_color else ""
-    dim_c = DIM if use_color else ""
-    rst = RESET if use_color else ""
-    head = f"{pad_left}{border_c}╭─{rst}{title_styled}{border_c}"
-    if range_lbl:
-        fill = max(0, box_w - 4 - title_w - len(range_lbl))
-        return f"{head}{'─' * fill}{rst}{dim_c}{range_lbl}{rst}{border_c}─╮{rst}"
-    fill = max(0, box_w - 3 - title_w)
-    return f"{head}{'─' * fill}╮{rst}"
 
 
 def _render_scroll_box(
@@ -199,11 +179,11 @@ def render_code_block(
         overhead = (4 + len(range_lbl)) if range_lbl else 3
         lang_budget = max(1, min(max(4, bw // 2), bw - overhead - 2))
         lang_lbl = f" {truncate_display(lang or 'code', lang_budget)} "
-        top = _box_top(
+        top = box_top(
             f"{title_c}{lang_lbl}{rst}",
-            display_width(lang_lbl),
-            range_lbl,
             bw,
+            label=range_lbl,
+            pad_left=CHAT_LEFT_PAD,
             use_color=use_color,
         )
         return top, None
@@ -411,11 +391,11 @@ def render_tool_block(
         else:
             title_body = raw_title
         chev_styled = f"{GRAY}▾{rst}" if use_color else "▾"
-        top = _box_top(
+        top = box_top(
             f" {chev_styled} {icon_styled} {title_body} ",
-            display_width(f" ▾ {icon_plain} {raw_title} "),
-            range_lbl,
             bw,
+            label=range_lbl,
+            pad_left=CHAT_LEFT_PAD,
             use_color=use_color,
         )
         toggle_start = CHAT_LEFT_PAD + 3
@@ -499,11 +479,11 @@ def render_context_panel(
         chev_s = f"{GRAY}▾{rst}" if use_color else "▾"
         icon_s = f"{YELLOW}◇{rst}" if use_color else "◇"
         title_s = f"{YELLOW}{BOLD}{title_vis}{rst}" if use_color else title_vis
-        top = _box_top(
+        top = box_top(
             f" {chev_s} {icon_s} {title_s} ",
-            display_width(f" ▾ ◇ {title_vis} "),
-            range_lbl,
             bw,
+            label=range_lbl,
+            pad_left=CHAT_LEFT_PAD,
             use_color=use_color,
         )
         toggle_start = CHAT_LEFT_PAD + 3
