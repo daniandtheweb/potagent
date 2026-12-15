@@ -521,7 +521,9 @@ def _recent_sessions(tui: InlineTUI) -> list[SessionSummary]:
 
 def active_completions(tui: InlineTUI) -> list[CompletionItem]:
     """Compute slash-command completions for the current prompt text."""
-    if tui._completions_dismissed or not tui._prompt.text.startswith("/"):
+    menu = tui._completion_menu
+    menu.follow(tui._prompt.text)
+    if menu.dismissed or not tui._prompt.text.startswith("/"):
         return []
     sessions: list[SessionSummary] | None = None
     if tui._sessions_dir is not None and tui._prompt.text.lower().startswith(
@@ -669,18 +671,14 @@ def render_frame(
         tui.out.flush()
 
 
-def _compute_ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
-    if not items:
-        tui._completion_idx = 0
+def _ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
+    """The rest of the highlighted completion, drawn dimmed after the cursor."""
+    text = tui._prompt.text
+    if not items or tui._prompt.cursor != len(text):
         return ""
-    tui._completion_idx = max(0, min(tui._completion_idx, len(items) - 1))
-    if tui._prompt.cursor != len(tui._prompt.text):
-        return ""
-    cand = items[tui._completion_idx].insert_text
-    if cand.lower().startswith(tui._prompt.text.lower()) and len(cand) > len(
-        tui._prompt.text
-    ):
-        return cand[len(tui._prompt.text) :]
+    cand = items[tui._completion_menu.selected(items)].insert_text
+    if len(cand) > len(text) and cand.lower().startswith(text.lower()):
+        return cand[len(text) :]
     return ""
 
 
@@ -691,8 +689,6 @@ def draw_prompt(tui: InlineTUI) -> None:
     footer = tui._build_footer()
     max_vis = max(1, min(6, rows // 3))
     items = active_completions(tui)
-    ghost = _compute_ghost_text(tui, items)
-
     lines, c_row, c_col = render_prompt_block(
         tui._prompt,
         width=cols,
@@ -700,8 +696,8 @@ def draw_prompt(tui: InlineTUI) -> None:
         max_visible_rows=max_vis,
         use_color=tui._use_color,
         completions=items or None,
-        completion_idx=tui._completion_idx,
-        ghost_text=ghost,
+        completion_idx=tui._completion_menu.selected(items) if items else 0,
+        ghost_text=_ghost_text(tui, items),
     )
     with tui._render_lock:
         todos_snap = list(tui._todos)

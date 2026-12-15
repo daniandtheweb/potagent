@@ -9,6 +9,7 @@ from potagent.providers.events import StreamDone, TextDelta
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.tui.app import InlineTUI
 from potagent.tui.view import (
+    active_completions,
     expand_chat_lines,
     format_user_block,
     render_thinking_block,
@@ -313,6 +314,45 @@ def test_right_arrow_completes_at_eol_and_moves_cursor_mid_line() -> None:
         assert tui._prompt.cursor == len("/model")
 
 
+def test_esc_hides_completions_until_the_prompt_changes() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+
+        def press(kind: str, val: str = "") -> None:
+            tui._process_key(kind, val, lambda: ("eof", ""), poll_stdin=False)
+
+        for ch in "/t":
+            press("char", ch)
+        assert active_completions(tui)
+        press("down")
+        assert tui._completion_menu.index == 1
+
+        # Esc hides the menu; Tab then does nothing to the prompt.
+        press("esc")
+        assert active_completions(tui) == []
+        press("tab")
+        assert tui._prompt.text == "/t"
+
+        # Any edit brings the menu back with the first item highlighted.
+        press("char", "o")
+        items = active_completions(tui)
+        assert items
+        assert tui._completion_menu.index == 0
+        press("tab")
+        assert tui._prompt.text == items[0].insert_text
+
+
 def test_assistant_marker_appears_once_per_llm_turn() -> None:
     with _mock_server("single") as (url, _state):
         client = LlamaClient(url)
@@ -397,7 +437,7 @@ def test_enter_keeps_explicit_numeric_or_exact_argument() -> None:
         def _submit(text: str, items: list[CompletionItem], idx: int = 0) -> str | None:
             tui._prompt.text = text
             tui._prompt.cursor = len(text)
-            tui._completion_idx = idx
+            tui._completion_menu.index = idx
             return tui._resolve_submitted_text(items)
 
         def _item(text: str) -> CompletionItem:

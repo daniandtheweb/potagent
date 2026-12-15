@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from potagent.providers.types import ModelInfo, ThinkingCaps
-from potagent.tui.completions import get_completions
+from potagent.tui.completions import CompletionMenu, get_completions
 from potagent.ui.ansi import (
     display_width,
     strip_ansi,
@@ -13,6 +13,31 @@ from potagent.ui.prompt import (
     PromptFooter,
     render_prompt_block,
 )
+
+
+def test_completion_menu_starts_afresh_when_the_text_changes() -> None:
+    items = get_completions("/t", models=[], router_mode=False)
+    assert len(items) >= 3
+    menu = CompletionMenu()
+    menu.follow("/t")
+    menu.move(1, len(items))
+    menu.move(1, len(items))
+    assert menu.selected(items) == 2
+    menu.move(-3, len(items))
+    assert menu.selected(items) == len(items) - 1
+
+    # The same text keeps the highlight and the dismissal...
+    menu.dismissed = True
+    menu.follow("/t")
+    assert menu.dismissed
+    assert menu.selected(items) == len(items) - 1
+    # ...and a shorter list keeps it on the last item.
+    assert menu.selected(items[:2]) == 1
+
+    # New text starts afresh.
+    menu.follow("/th")
+    assert not menu.dismissed
+    assert menu.selected(items) == 0
 
 
 def test_slash_completions_and_prompt_preview() -> None:

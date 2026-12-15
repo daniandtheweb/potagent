@@ -14,6 +14,37 @@ from potagent.ui.pickers import tree_node_icon
 from potagent.ui.prompt import CompletionItem
 
 
+@dataclass
+class CompletionMenu:
+    """The slash-command menu's highlight, for the prompt text it was made for.
+
+    New prompt text starts the menu afresh: the first item highlighted, and
+    the menu shown again after Esc hid it.
+    """
+
+    index: int = 0
+    dismissed: bool = False
+    _text: str = ""
+
+    def follow(self, text: str) -> None:
+        """Start afresh if the prompt text changed since the last call."""
+        if text != self._text:
+            self.index = 0
+            self.dismissed = False
+            self._text = text
+
+    def move(self, step: int, count: int) -> None:
+        self.index = (self.index + step) % count
+
+    def selected(self, items: list[CompletionItem]) -> int:
+        """Where the highlight is in items, which must not be empty.
+
+        The list can shrink under a highlight that stays put, as when the
+        sessions are listed again.
+        """
+        return min(self.index, len(items) - 1)
+
+
 @dataclass(frozen=True, slots=True)
 class SlashCommand:
     """Slash command definition for help and autocompletion preview."""

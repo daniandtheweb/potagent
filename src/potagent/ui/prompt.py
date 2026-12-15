@@ -544,16 +544,12 @@ def render_prompt_block(
         else []
     )
     lines = [*completion_lines, top]
-    for r_idx, raw_row in enumerate(visible):
-        row = expand_image_chips(raw_row).replace("\t", " " * PROMPT_TAB_WIDTH)
+    for raw_row in visible:
         row_display = _style_prompt_row(raw_row, use_color=use_color)
-        if (
-            ghost_text
-            and r_idx == vis_c_row
-            and len(visible) == 1
-            and c_col == display_width(row)
-        ):
-            avail = max(0, inner_w - display_width(row))
+        # The ghost text follows the cursor, which is at the end of the text,
+        # only while the prompt is a single row.
+        if ghost_text and len(all_rows) == 1:
+            avail = max(0, inner_w - c_col)
             g_vis = truncate_display(ghost_text, avail, suffix="")
             if g_vis:
                 row_display = f"{row_display}{dim_c}{g_vis}{rst}"

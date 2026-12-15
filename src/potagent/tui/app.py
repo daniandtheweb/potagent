@@ -36,7 +36,7 @@ from potagent.tui import pickers as tui_pickers
 from potagent.tui import sessions as tui_sessions
 from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
-from potagent.tui.completions import parse_index
+from potagent.tui.completions import CompletionMenu, parse_index
 from potagent.ui.ansi import (
     DIM,
     RESET,
@@ -203,8 +203,7 @@ class InlineTUI:
         self._code_snap_bottom: set[str] = set()
         self._copied_code_id: str | None = None
         self._copied_code_until = 0.0
-        self._completion_idx = 0
-        self._completions_dismissed = False
+        self._completion_menu = CompletionMenu()
         self._tools = build_default_registry(
             config.workspace,
             enable_web=config.enable_web,
@@ -548,33 +547,27 @@ class InlineTUI:
     def _handle_completion_key(self, kind: str, items: list[CompletionItem]) -> bool:
         if not items:
             return False
-        if kind == "up":
-            self._completion_idx = (self._completion_idx - 1) % len(items)
-            return True
-        if kind == "down":
-            self._completion_idx = (self._completion_idx + 1) % len(items)
+        menu = self._completion_menu
+        if kind in ("up", "down"):
+            menu.move(-1 if kind == "up" else 1, len(items))
             return True
         accept_right = kind == "right" and self._prompt.cursor == len(self._prompt.text)
         if kind == "tab" or accept_right:
-            idx = max(0, min(self._completion_idx, len(items) - 1))
-            self._prompt.set_text(sanitize_prompt_text(items[idx].insert_text))
-            self._completion_idx = 0
-            self._completions_dismissed = False
+            chosen = items[menu.selected(items)]
+            self._prompt.set_text(sanitize_prompt_text(chosen.insert_text))
             return True
         if kind == "esc":
-            self._completions_dismissed = True
+            menu.dismissed = True
             return True
         return False
 
     def _resolve_submitted_text(self, items: list[CompletionItem]) -> str | None:
         submitted = self._prompt.text.strip()
         if items and submitted:
-            idx = max(0, min(self._completion_idx, len(items) - 1))
+            idx = self._completion_menu.selected(items)
             cand = items[idx].insert_text
             if cand.endswith(" "):
                 self._prompt.set_text(sanitize_prompt_text(cand))
-                self._completion_idx = 0
-                self._completions_dismissed = False
                 return None
             sub_low = submitted.lower()
             cand_low = cand.lower()
@@ -597,8 +590,6 @@ class InlineTUI:
             ):
                 submitted = cand
         self._prompt.clear()
-        self._completion_idx = 0
-        self._completions_dismissed = False
         return submitted or None
 
     def _submit_prompt(
@@ -722,18 +713,6 @@ class InlineTUI:
                 return self._submit_prompt(submitted, next_key, poll_stdin=poll_stdin)
             return True
 
-        if kind in (
-            "char",
-            "paste",
-            "ctrl+v",
-            "newline",
-            "backspace",
-            "delete",
-            "ctrl+u",
-            "ctrl+w",
-        ):
-            self._completion_idx = 0
-            self._completions_dismissed = False
         self._apply_prompt_key(kind, val)
         return True
 

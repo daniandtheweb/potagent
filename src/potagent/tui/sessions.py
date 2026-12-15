@@ -158,8 +158,6 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
         tui._reset_view_caches()
         if prefill is not None:
             tui._prompt.set_text(prompt_text_for_node(tui, target))
-            tui._completion_idx = 0
-            tui._completions_dismissed = False
             tui._append_chat(
                 tui._c(
                     DIM,
