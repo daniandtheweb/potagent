@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from potagent.images import image_label
@@ -115,11 +116,11 @@ def sanitize_prompt_text(value: str) -> str:
 
 @dataclass
 class PromptBuffer:
-    """Editable multiline prompt buffer with cursor and command history."""
+    """Editable multiline prompt buffer with cursor and history browsing."""
 
     text: str = ""
     cursor: int = 0
-    history: list[str] = field(default_factory=list)
+    # The history entry shown while browsing, None while editing
     history_index: int | None = None
     _saved_draft: str = ""
 
@@ -183,33 +184,36 @@ class PromptBuffer:
             idx -= 1
         self._replace(idx, self.cursor, "")
 
-    def push_history(self, entry: str) -> None:
-        if entry and (not self.history or self.history[-1] != entry):
-            self.history.append(entry)
-        self.history_index = None
-        self._saved_draft = ""
+    def _show_entry(self, text: str) -> None:
+        # Not an edit: browsing goes on from the entry shown
+        self.text = text
+        self.cursor = len(text)
 
-    def history_prev(self) -> None:
-        if not self.history:
+    def history_prev(self, count: int, entry: Callable[[int], str]) -> None:
+        """Show the history entry before the one shown, the newest at first.
+
+        entry(index) gives entry index of count, oldest first. It is asked
+        only for the entries shown, so the history can be built as needed.
+        """
+        if count <= 0:
             return
         if self.history_index is None:
             self._saved_draft = self.text
-            self.history_index = len(self.history) - 1
-        elif self.history_index > 0:
-            self.history_index -= 1
-        self.text = self.history[self.history_index]
-        self.cursor = len(self.text)
+            self.history_index = count - 1
+        else:
+            self.history_index = max(0, min(self.history_index, count) - 1)
+        self._show_entry(entry(self.history_index))
 
-    def history_next(self) -> None:
+    def history_next(self, count: int, entry: Callable[[int], str]) -> None:
+        """Show the history entry after the one shown, then the draft again."""
         if self.history_index is None:
             return
-        if self.history_index < len(self.history) - 1:
+        if self.history_index < count - 1:
             self.history_index += 1
-            self.text = self.history[self.history_index]
+            self._show_entry(entry(self.history_index))
         else:
             self.history_index = None
-            self.text = self._saved_draft
-        self.cursor = len(self.text)
+            self._show_entry(self._saved_draft)
 
     def wrap_lines(self, max_width: int) -> tuple[list[str], int, int]:
         """Wrap text at word boundaries and return (rows, cursor_row, cursor_col)."""

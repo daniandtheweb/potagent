@@ -56,31 +56,43 @@ def test_prompt_buffer_editing_history_and_wrapping() -> None:
     buf.move_end()
     assert buf.cursor == len(buf.text)
 
-    buf.push_history("first")
-    buf.push_history("second")
-    buf.clear()
-    buf.history_prev()
+    history = ["first", "second"]
+    asked: list[int] = []
+
+    def entry(idx: int) -> str:
+        asked.append(idx)
+        return history[idx]
+
+    buf.set_text("draft")
+    buf.history_prev(len(history), entry)
     assert buf.text == "second"
-    buf.history_prev()
+    buf.history_prev(len(history), entry)
     assert buf.text == "first"
-    buf.history_next()
+    buf.history_prev(len(history), entry)
+    assert buf.text == "first"
+    buf.history_next(len(history), entry)
     assert buf.text == "second"
-    buf.history_next()
-    assert buf.text == ""
+    buf.history_next(len(history), entry)
+    assert buf.text == "draft"
+    assert buf.history_index is None
+    # Only the entries shown are asked for
+    assert asked == [1, 0, 0, 1]
+    # Nothing to browse: the prompt stays as it is
+    buf.history_prev(0, entry)
+    assert buf.text == "draft"
 
 
 def test_set_text_keeps_chips_and_ends_history_browsing() -> None:
+    history = ["first", "second"]
     buf = PromptBuffer()
-    buf.push_history("first")
-    buf.push_history("/model")
     buf.insert("draft")
 
-    # Accepting a completion while browsing history: Down must not swap the
-    # accepted text for a history entry or the saved draft.
-    buf.history_prev()
-    assert buf.text == "/model"
+    # Replacing the text while browsing history: Down must not swap it for
+    # a history entry or the saved draft.
+    buf.history_prev(len(history), history.__getitem__)
+    assert buf.text == "second"
     buf.set_text("/model qwen ")
-    buf.history_next()
+    buf.history_next(len(history), history.__getitem__)
     assert buf.text == "/model qwen "
     assert buf.cursor == len(buf.text)
 

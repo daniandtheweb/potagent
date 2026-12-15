@@ -111,6 +111,62 @@ def test_tui_tree_navigation_branches_and_prefills_prompt(
         assert "Returned to session start (#0)." in output
 
 
+def test_up_recalls_prompts_of_every_branch_but_not_commands(
+    tmp_path: object,
+) -> None:
+    from pathlib import Path
+
+    ws = Path(str(tmp_path)) / "ws"
+    ws.mkdir()
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        server = client.detect_server()
+        models = client.list_models()
+
+        def fake_stream(*_args: object, **_kwargs: object) -> object:
+            yield TextDelta("Reply.")
+            yield StreamDone(finish_reason="stop", usage=None)
+
+        client.stream_chat = fake_stream  # type: ignore[method-assign]
+
+        tui = InlineTUI(
+            config=Config(server_url=url, workspace=ws),
+            client=client,
+            server=server,
+            models=models,
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (120, 32),
+            clipboard_fn=lambda _t: None,
+        )
+
+        def no_key() -> tuple[str, str]:
+            return ("eof", "")
+
+        def press(kind: str) -> str:
+            tui._process_key(kind, "", no_key, poll_stdin=False)
+            return tui._prompt.text
+
+        # #1/#2 "First", #3/#4 "Second", then a branch under #2: #5/#6 "Alt".
+        tui._run_stream_turn("First", poll_stdin=False)
+        tui._run_stream_turn("Second", poll_stdin=False)
+        tui._navigate_to_tree_node(2)
+        tui._run_stream_turn("Alt", poll_stdin=False)
+        assert tui._handle_slash("/help", no_key) is True
+
+        # Every branch, in the order sent; the command is not there.
+        tui._prompt.set_text("draft")
+        assert [press("up") for _ in range(4)] == ["Alt", "Second", "First", "First"]
+        assert [press("down") for _ in range(3)] == ["Second", "Alt", "draft"]
+
+        # A fresh session starts with nothing to recall.
+        assert tui._handle_slash("/clear", no_key) is True
+        tui._prompt.clear()
+        assert press("up") == ""
+
+
 def test_tui_autosave_new_and_resume_restores_branches(
     tmp_path: object,
 ) -> None:

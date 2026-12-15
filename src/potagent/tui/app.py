@@ -608,7 +608,6 @@ class InlineTUI:
         *,
         poll_stdin: bool,
     ) -> bool:
-        self._prompt.push_history(submitted)
         # Something sent goes back to the live end of the chat
         self._scroll_offset = 0
         if submitted.startswith("/"):
@@ -632,6 +631,19 @@ class InlineTUI:
         self._run_stream_turn(submitted, poll_stdin=poll_stdin)
         return True
 
+    def _recall_prompt(self, step: int) -> None:
+        """Browse the prompts sent on every branch of this session."""
+        with self._render_lock:
+            prompts = self._tree.sent_prompts()
+
+        def entry(idx: int) -> str:
+            return tui_sessions.prompt_text_for_node(self, prompts[idx])
+
+        if step < 0:
+            self._prompt.history_prev(len(prompts), entry)
+        else:
+            self._prompt.history_next(len(prompts), entry)
+
     def _apply_prompt_key(self, kind: str, val: str) -> None:
         if kind == "char":
             self._prompt.insert(val)
@@ -652,8 +664,8 @@ class InlineTUI:
             "right": self._prompt.move_right,
             "home": self._prompt.move_home,
             "end": self._prompt.move_end,
-            "up": self._prompt.history_prev,
-            "down": self._prompt.history_next,
+            "up": lambda: self._recall_prompt(-1),
+            "down": lambda: self._recall_prompt(1),
             "ctrl+u": self._prompt.clear,
             "ctrl+w": self._prompt.delete_word,
         }

@@ -100,6 +100,12 @@ def test_dropped_and_pasted_images_become_chips_and_are_sent(tmp_path: Path) -> 
         key("up")
         assert split_image_chips(tui._prompt.text) == [1, " what is this?"]
         key("ctrl+u")
+        # Also after a resume, when this run has never seen the image.
+        tui._images.clear()
+        key("up")
+        assert split_image_chips(tui._prompt.text) == [1, " what is this?"]
+        assert tui._images == {1: png}
+        key("ctrl+u")
 
         # Branching from the prompt restores the chip from the saved message,
         # as after a resume, when this run has never seen the image.

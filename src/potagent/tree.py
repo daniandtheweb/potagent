@@ -137,6 +137,22 @@ class ConversationTree:
         """Return True once at least one turn has been recorded beyond root #0."""
         return len(self.nodes) > 1
 
+    def sent_prompts(self) -> list[TreeNode]:
+        """The user nodes of every branch, in the order their prompts were sent.
+
+        A prompt sent again right after itself, as when retrying it on a new
+        branch, is listed once.
+        """
+        prompts: list[TreeNode] = []
+        for node_id in sorted(self.nodes):
+            node = self.nodes[node_id]
+            if node.kind != "user" or not node.user_text:
+                continue
+            if prompts and prompts[-1].user_text == node.user_text:
+                continue
+            prompts.append(node)
+        return prompts
+
     def _resolve_parent(self) -> TreeNode:
         parent = self.nodes.get(self.current_id)
         if parent is None:

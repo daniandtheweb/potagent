@@ -127,6 +127,15 @@ def _sent_user_content(tui: InlineTUI, user_node: TreeNode) -> list[Any] | None:
     return content
 
 
+def prompt_text_for_node(tui: InlineTUI, user_node: TreeNode) -> str:
+    """The prompt text a user node was sent from, its images back as chips."""
+    sent = _sent_user_content(tui, user_node)
+    if sent is not None:
+        return prompt_text_from_content(tui, sent)
+    # Prompts saved by older sessions may still contain tabs.
+    return sanitize_prompt_text(user_node.user_text)
+
+
 def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
     """Jump or branch to the selected /tree node and update prompt/messages."""
     target = tui._tree.get(node_id)
@@ -148,12 +157,7 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
         tui.last_tok_per_sec = None
         tui._reset_view_caches()
         if prefill is not None:
-            sent = _sent_user_content(tui, target)
-            if sent is not None:
-                tui._prompt.set_text(prompt_text_from_content(tui, sent))
-            else:
-                # Prompts saved by older sessions may still contain tabs.
-                tui._prompt.set_text(sanitize_prompt_text(prefill))
+            tui._prompt.set_text(prompt_text_for_node(tui, target))
             tui._completion_idx = 0
             tui._completions_dismissed = False
             tui._append_chat(
