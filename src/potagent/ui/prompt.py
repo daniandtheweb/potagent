@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -11,6 +10,7 @@ from potagent.ui.ansi import (
     BOLD,
     CYAN,
     DIM,
+    EMOJI_SELECTOR,
     GRAY,
     GREEN,
     RED,
@@ -213,103 +213,65 @@ class PromptBuffer:
     def wrap_lines(self, max_width: int) -> tuple[list[str], int, int]:
         """Wrap text at word boundaries and return (rows, cursor_row, cursor_col)."""
         limit = max(1, max_width)
-        logical_lines = self.text.split("\n")
-
-        before = self.text[: self.cursor]
-        c_log_row = before.count("\n")
-        last_nl = before.rfind("\n")
-        c_log_col = len(before) if last_nl == -1 else len(before) - last_nl - 1
-
         rows: list[str] = []
         cursor_row = 0
         cursor_col = 0
-
-        for l_idx, line in enumerate(logical_lines):
-            wrapped = _wrap_prompt_logical_line(line, limit)
-            for sub_idx, (row_text, r_start, r_end) in enumerate(wrapped):
-                is_last_sub = sub_idx == len(wrapped) - 1
-                if l_idx == c_log_row and (
-                    r_start <= c_log_col < r_end or (is_last_sub and c_log_col == r_end)
-                ):
+        line_start = 0
+        for line in self.text.split("\n"):
+            breaks = _wrap_line(line, limit)
+            for idx, (start, end) in enumerate(breaks):
+                # The cursor at the end of a row belongs to the next one,
+                # unless the row is the last of its line.
+                pos = self.cursor - line_start
+                last = idx == len(breaks) - 1
+                if start <= pos < end or (last and pos == end):
                     cursor_row = len(rows)
-                    cursor_col = sum(_cell_widths(row_text[: c_log_col - r_start]))
-                rows.append(row_text)
-
-        return rows or [""], cursor_row, cursor_col
-
-
-def _hard_break_token(
-    token: str,
-    token_start: int,
-    limit: int,
-    out: list[tuple[str, int, int]],
-) -> tuple[list[str], int, int]:
-    cur_chars: list[str] = []
-    cur_w = 0
-    row_start = token_start
-    for offset, (ch, cw) in enumerate(zip(token, _cell_widths(token), strict=True)):
-        if cur_chars and cur_w + cw > limit:
-            out.append(("".join(cur_chars), row_start, token_start + offset))
-            cur_chars = []
-            cur_w = 0
-            row_start = token_start + offset
-        cur_chars.append(ch)
-        cur_w += cw
-    return cur_chars, cur_w, row_start
+                    cursor_col = sum(_cell_widths(line[start:pos]))
+                rows.append(line[start:end])
+            line_start += len(line) + 1
+        return rows, cursor_row, cursor_col
 
 
-def _wrap_prompt_logical_line(line: str, limit: int) -> list[tuple[str, int, int]]:
-    if not line:
-        return [("", 0, 0)]
+def _wrap_line(line: str, limit: int) -> list[tuple[int, int]]:
+    """Where one prompt line breaks into rows, as (start, end) indexes.
 
-    out: list[tuple[str, int, int]] = []
-    cur_parts: list[str] = []
-    cur_w = 0
-    row_start = 0
-
-    for match in re.finditer(r"\S+|\s+", line):
-        tok = match.group(0)
-        tok_start = match.start()
-        tok_w = sum(_cell_widths(tok))
-
-        if cur_parts and cur_w + tok_w <= limit:
-            cur_parts.append(tok)
-            cur_w += tok_w
+    A row breaks after its last space, or anywhere in a word too long for
+    a row of its own, but never between an emoji and the selector that
+    widens it. Every character stays on a row, so each cursor position has
+    a cell of its own.
+    """
+    widths = _cell_widths(line)
+    rows: list[tuple[int, int]] = []
+    start = 0
+    width = 0
+    after_space: int | None = None
+    for idx, (ch, ch_width) in enumerate(zip(line, widths, strict=True)):
+        if idx > start and ch == EMOJI_SELECTOR:
+            # Its cell was made room for with the character before it.
+            width += ch_width
             continue
-
-        if cur_parts and tok.isspace():
-            # Whitespace at a wrap point hangs off the end of the row: the
-            # part that fits is shown, the rest is absorbed, so the next word
-            # starts flush left instead of inheriting a leading space.
-            for ch, cw in zip(tok, _cell_widths(tok), strict=True):
-                if cur_w + cw > limit:
-                    break
-                cur_parts.append(ch)
-                cur_w += cw
-            out.append(("".join(cur_parts), row_start, match.end()))
-            cur_parts = []
-            cur_w = 0
-            row_start = match.end()
-            if match.end() == len(line):
-                # Trailing wrap space: give the cursor an empty row to sit on.
-                out.append(("", len(line), len(line)))
-            continue
-
-        if cur_parts:
-            out.append(("".join(cur_parts), row_start, tok_start))
-            cur_parts = []
-            cur_w = 0
-            row_start = tok_start
-
-        if tok_w <= limit:
-            cur_parts = [tok]
-            cur_w = tok_w
-        else:
-            cur_parts, cur_w, row_start = _hard_break_token(tok, tok_start, limit, out)
-
-    if cur_parts:
-        out.append(("".join(cur_parts), row_start, len(line)))
-    return out or [("", 0, 0)]
+        joined = line[idx + 1 : idx + 2] == EMOJI_SELECTOR
+        fit = ch_width + (widths[idx + 1] if joined else 0)
+        if width + fit > limit and idx > start:
+            if ch == " " and not joined:
+                # A space reaching past a full row hangs off its end, in the
+                # column the prompt box keeps free for the cursor, so the
+                # next word starts flush left.
+                rows.append((start, idx + 1))
+                start, width, after_space = idx + 1, 0, None
+                continue
+            end = after_space if after_space is not None else idx
+            rows.append((start, end))
+            start, width, after_space = end, sum(widths[end:idx]), None
+            if width + fit > limit and idx > start:
+                # The word carried over is still too long with a wide character.
+                rows.append((start, idx))
+                start, width = idx, 0
+        width += ch_width
+        if ch.isspace() and not joined:
+            after_space = idx + 1
+    rows.append((start, len(line)))
+    return rows
 
 
 @dataclass(frozen=True, slots=True)

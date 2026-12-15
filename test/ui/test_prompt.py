@@ -208,24 +208,41 @@ def test_prompt_keeps_tabs_and_drops_other_control_characters() -> None:
     assert "".join(rows) == wide.text
 
 
-def test_prompt_wrap_space_at_boundary_has_no_leading_space() -> None:
+def test_prompt_wrap_space_at_boundary_hangs_off_the_row() -> None:
+    # The space reaching past a full row stays on it, in the cursor column,
+    # so the next word starts flush left.
     buf = PromptBuffer()
     buf.insert("hello world")
     rows, c_row, c_col = buf.wrap_lines(5)
-    assert rows == ["hello", "world"]
+    assert rows == ["hello ", "world"]
     assert (c_row, c_col) == (1, 5)
 
     # A trailing space typed exactly at the wrap moves the cursor to a new row.
     tail = PromptBuffer()
     tail.insert("hello ")
     rows, c_row, c_col = tail.wrap_lines(5)
-    assert rows == ["hello", ""]
+    assert rows == ["hello ", ""]
     assert (c_row, c_col) == (1, 0)
 
-    # Space that still fits stays on the row; only the overflow is absorbed.
+    # More spaces than the row has room for carry on to the next row.
     fit = PromptBuffer()
-    fit.insert("abcd  ef")
-    assert fit.wrap_lines(5)[0] == ["abcd ", "ef"]
+    fit.insert("abcd   ef")
+    assert fit.wrap_lines(5)[0] == ["abcd  ", " ef"]
+
+
+def test_prompt_cursor_has_its_own_cell_in_every_run_of_spaces() -> None:
+    buf = PromptBuffer()
+    buf.insert("hello      world")
+    rows, _row, _col = buf.wrap_lines(6)
+    assert "".join(rows) == buf.text
+
+    cells = set()
+    for cursor in range(len(buf.text) + 1):
+        buf.cursor = cursor
+        _rows, row, col = buf.wrap_lines(6)
+        assert col <= 6
+        cells.add((row, col))
+    assert len(cells) == len(buf.text) + 1
 
 
 def test_prompt_counts_selector_widened_emoji_as_two_cells() -> None:
@@ -245,6 +262,11 @@ def test_prompt_counts_selector_widened_emoji_as_two_cells() -> None:
     buf.insert(" " + "\U0001f5c2\ufe0f" * 6)
     rows, _r, _c = buf.wrap_lines(8)
     assert all(display_width(row) <= 8 for row in rows)
+
+    # A word too long for a row breaks before the emoji, not inside it.
+    split = PromptBuffer()
+    split.insert("abc\U0001f5c2\ufe0fd")
+    assert split.wrap_lines(4)[0] == ["abc", "\U0001f5c2\ufe0fd"]
 
 
 def test_image_chip_is_one_object_in_the_prompt() -> None:

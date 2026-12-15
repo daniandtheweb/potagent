@@ -40,7 +40,7 @@ USER_BG = "\033[48;5;237m"
 
 CHAT_LEFT_PAD = 2
 # U+FE0F asks for the emoji form of the character before it
-_EMOJI_SELECTOR = "\ufe0f"
+EMOJI_SELECTOR = "\ufe0f"
 USER_MARKER = "❱"
 ASSISTANT_MARKER = "●"
 SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
@@ -106,7 +106,7 @@ def iter_cells(text: str) -> Iterator[tuple[str, int]]:
     """
     prev_w = 0
     for ch in text:
-        if ch == _EMOJI_SELECTOR:
+        if ch == EMOJI_SELECTOR:
             width = 1 if prev_w == 1 else 0
             prev_w = 0
         else:
@@ -150,7 +150,7 @@ def display_width(text: str) -> int:
     plain = strip_ansi(text) if "\x1b" in text else text
     if plain.isascii() and plain.isprintable():
         return len(plain)
-    if _EMOJI_SELECTOR in plain:
+    if EMOJI_SELECTOR in plain:
         return sum(width for _, width in iter_cells(plain))
     return sum(char_width(ch) for ch in plain)
 
