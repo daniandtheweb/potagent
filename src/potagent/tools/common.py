@@ -1,4 +1,4 @@
-"""Shared limits, argument, truncation and glob helpers."""
+"""Shared argument and glob helpers for the tools."""
 
 from __future__ import annotations
 
@@ -6,10 +6,6 @@ import functools
 import re
 from typing import Any
 
-MAX_LINE_CHARS = 2_000
-SHELL_MAX_LINES = 400
-SHELL_MAX_BYTES = 20_000
-SHELL_STREAM_CAP_BYTES = 512_000
 # Far more alternatives than a real "{a,b}" glob needs
 MAX_BRACE_PATTERNS = 1_000
 
@@ -42,45 +38,6 @@ def positive_int_arg(args: dict[str, Any], name: str) -> int | None:
     if value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value}")
     return value
-
-
-def clip_line(line: str, limit: int = MAX_LINE_CHARS) -> str:
-    """Clip a single long line with an explicit omitted-character marker."""
-    if len(line) <= limit:
-        return line
-    return f"{line[:limit]} ... [truncated {len(line) - limit:,} chars]"
-
-
-def truncate_tail(
-    text: str,
-    *,
-    max_lines: int,
-    max_bytes: int,
-    max_line_chars: int = MAX_LINE_CHARS,
-) -> tuple[str, bool, int]:
-    """Keep trailing whole lines within line/byte limits (preserving errors at end)."""
-    if not text:
-        return "", False, 0
-
-    lines = text.rstrip("\r\n").splitlines()
-    if not lines:
-        return "", False, 0
-
-    kept_rev: list[str] = []
-    used_bytes = 0
-    for idx in range(len(lines) - 1, -1, -1):
-        if len(kept_rev) >= max_lines:
-            omitted = len(lines) - len(kept_rev)
-            return "\n".join(reversed(kept_rev)), True, omitted
-        line = clip_line(lines[idx], max_line_chars)
-        line_bytes = len(line.encode("utf-8")) + (1 if kept_rev else 0)
-        if kept_rev and used_bytes + line_bytes > max_bytes:
-            omitted = len(lines) - len(kept_rev)
-            return "\n".join(reversed(kept_rev)), True, omitted
-        kept_rev.append(line)
-        used_bytes += line_bytes
-
-    return "\n".join(reversed(kept_rev)), False, 0
 
 
 def _translate_glob_segment(seg: str) -> str:

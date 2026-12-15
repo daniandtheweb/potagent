@@ -1,33 +1,13 @@
-"""Tests for shared truncation and glob helpers."""
+"""Tests for shared glob helpers."""
 
 from __future__ import annotations
 
 import pytest
 
 from potagent.tools.common import (
-    clip_line,
     expand_braces,
     matches_glob,
-    truncate_tail,
 )
-
-
-def test_clip_and_truncate_tail() -> None:
-    assert clip_line("abc", limit=5) == "abc"
-    clipped = clip_line("abcdef", limit=3)
-    assert clipped == "abc ... [truncated 3 chars]"
-
-    assert truncate_tail("", max_lines=5, max_bytes=100) == ("", False, 0)
-    assert truncate_tail("\n\n", max_lines=5, max_bytes=100) == ("", False, 0)
-    tail, t_trunc, t_omitted = truncate_tail(
-        "one\ntwo\nthree\n", max_lines=2, max_bytes=100
-    )
-    assert (tail, t_trunc, t_omitted) == ("two\nthree", True, 1)
-
-    tail_b, tb_trunc, tb_omitted = truncate_tail(
-        "aaaa\nbbbb\ncccc", max_lines=10, max_bytes=6
-    )
-    assert (tail_b, tb_trunc, tb_omitted) == ("cccc", True, 2)
 
 
 def test_matches_glob() -> None:

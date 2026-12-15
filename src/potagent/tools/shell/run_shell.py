@@ -1,215 +1,144 @@
-"""Interruptible workspace shell execution tool."""
+"""Shell command tool."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import shutil
 import signal
 import subprocess
-import threading
+import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from potagent.tools.common import (
-    SHELL_MAX_BYTES,
-    SHELL_MAX_LINES,
-    SHELL_STREAM_CAP_BYTES,
-    truncate_tail,
-)
-from potagent.tools.spec import ToolSpec
+from potagent.tools.common import positive_int_arg
+from potagent.tools.spec import ToolExecutionResult, ToolSpec
+
+# The same tail as pi
+MAX_LINES = 2_000
+MAX_BYTES = 50 * 1024
+POLL_SECONDS = 0.05
+LIVE_SECONDS = 0.1
+CHUNK_BYTES = 1024 * 1024
+# Nothing should wait for a pager or an editor that nobody can use
+QUIET_ENV = {"PAGER": "cat", "GIT_PAGER": "cat", "GIT_EDITOR": "true"}
 
 
-def _kill_process_group(proc: subprocess.Popen[bytes]) -> None:
-    if os.name == "posix":
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(proc.pid, signal.SIGTERM)
-        for _ in range(10):
-            if proc.poll() is not None:
-                return
-            time.sleep(0.02)
-        with contextlib.suppress(ProcessLookupError, OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-    else:
+def _start(root: Path, command: str, log: Any) -> subprocess.Popen[bytes]:
+    """Start the command in bash, or the system shell without bash, writing to log."""
+    bash = shutil.which("bash")
+    return subprocess.Popen(
+        [bash, "-c", command] if bash else command,
+        shell=bash is None,
+        cwd=root,
+        env={**os.environ, **QUIET_ENV},
+        stdin=subprocess.DEVNULL,
+        # One stream keeps stdout and stderr in the order they were printed
+        stdout=log,
+        stderr=subprocess.STDOUT,
+        # Its own process group, so a kill reaches everything it started
+        start_new_session=os.name == "posix",
+    )
+
+
+def _kill(proc: subprocess.Popen[bytes]) -> None:
+    """Stop the command and everything it started: politely, then for sure."""
+    if os.name != "posix":
         with contextlib.suppress(OSError):
             proc.kill()
-    with contextlib.suppress(subprocess.TimeoutExpired, OSError):
-        proc.wait(timeout=1.0)
+        return
+    with contextlib.suppress(OSError):
+        os.killpg(proc.pid, signal.SIGTERM)
+    try:
+        proc.wait(timeout=0.2)
+    except subprocess.TimeoutExpired:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait()
 
 
-def _format_shell_streams(
-    out_bytes: bytes,
-    out_ovf: int,
-    err_bytes: bytes,
-    err_ovf: int,
-) -> list[str]:
-    parts: list[str] = []
-    for label, raw_bytes, ovf in (
-        ("stdout", out_bytes, out_ovf),
-        ("stderr", err_bytes, err_ovf),
-    ):
-        if not raw_bytes:
-            continue
-        raw_txt = raw_bytes.decode("utf-8", errors="replace")
-        tail_txt, tail_trunc, omitted_lines = truncate_tail(
-            raw_txt,
-            max_lines=SHELL_MAX_LINES,
-            max_bytes=SHELL_MAX_BYTES,
-        )
-        notes: list[str] = []
-        if tail_trunc:
-            notes.append(f"omitted {omitted_lines:,} earlier lines")
-        if ovf > 0:
-            notes.append(f"stream capped ({ovf:,} bytes dropped)")
-        if notes:
-            parts.append(
-                f"{label}:\n... [tail truncated: {', '.join(notes)}]\n{tail_txt}"
-            )
-        elif tail_txt:
-            parts.append(f"{label}:\n{tail_txt}")
-    return parts
+def _count_lines(path: Path) -> int:
+    """The number of lines in the file; a last line without "\n" counts too."""
+    count = 0
+    last = b"\n"
+    with path.open("rb") as fh:
+        while chunk := fh.read(CHUNK_BYTES):
+            count += chunk.count(b"\n")
+            last = chunk[-1:]
+    return count + (last != b"\n")
 
 
-class _ShellRunner:
-    """Stateful runner for draining, cancelling, and tail-formatting a command."""
+def _tail(path: Path) -> tuple[list[str], bool]:
+    """The file's last lines, up to MAX_LINES and MAX_BYTES, and whether a line was cut.
 
-    def __init__(
-        self,
-        root: Path,
-        command: str,
-        timeout: int,
-        *,
-        is_cancelled: Callable[[], bool] | None = None,
-        on_output: Callable[[str], None] | None = None,
-    ) -> None:
-        self.root = root
-        self.command = command
-        self.timeout = timeout
-        self.is_cancelled = is_cancelled
-        self.on_output = on_output
+    The first line kept is a whole one unless the last line alone is over
+    MAX_BYTES; then only its last MAX_BYTES are kept, and the bool is True.
+    """
+    with path.open("rb") as fh:
+        size = fh.seek(0, os.SEEK_END)
+        # One byte more for the final newline, which isn't shown
+        start = max(0, size - MAX_BYTES - 1)
+        fh.seek(start)
+        data = fh.read().removesuffix(b"\n")
+    line_cut = False
+    if start > 0:
+        newline = data.find(b"\n")
+        if newline == -1:
+            line_cut = True
+            data = data[-MAX_BYTES:]
+        else:
+            data = data[newline + 1 :]
+    if not data and not line_cut:
+        return [], False
+    text = data.decode("utf-8", errors="replace").replace("\r\n", "\n")
+    return text.split("\n")[-MAX_LINES:], line_cut
 
-        self._buf_lock = threading.Lock()
-        self._out_buf = bytearray()
-        self._err_buf = bytearray()
-        self._out_overflow = [0]
-        self._err_overflow = [0]
-        self._last_sizes = (0, 0)
-        self._last_emit = 0.0
 
-    def _start(self) -> subprocess.Popen[bytes]:
-        popen_kwargs: dict[str, Any] = {
-            "shell": True,
-            "cwd": self.root,
-            "stdin": subprocess.DEVNULL,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-        }
-        if os.name == "posix":
-            popen_kwargs["start_new_session"] = True
-        return subprocess.Popen(self.command, **popen_kwargs)
+def _wait(
+    proc: subprocess.Popen[bytes],
+    log_path: Path,
+    timeout: int | None,
+    is_cancelled: Callable[[], bool] | None,
+    on_output: Callable[[str], None] | None,
+) -> str | None:
+    """Wait for the shell to exit; "timeout" or "cancelled" when it was stopped.
 
-    def _drain(self, pipe: Any, buf: bytearray, overflow: list[int]) -> None:
-        if pipe is None:
-            return
-        cap = SHELL_STREAM_CAP_BYTES
-        try:
-            read_fn = getattr(pipe, "read1", pipe.read)
-            while chunk := read_fn(8192):
-                with self._buf_lock:
-                    space = max(0, cap - len(buf))
-                    if space:
-                        buf.extend(chunk[:space])
-                    if len(chunk) > space:
-                        overflow[0] += len(chunk) - space
-        except OSError:
-            pass
+    Only the shell is waited for: a background process it started may keep
+    writing to the log, but it doesn't hold the call.
+    """
+    deadline = None if timeout is None else time.monotonic() + timeout
+    shown_size = 0
+    shown_at = 0.0
+    while proc.poll() is None:
+        if is_cancelled is not None and is_cancelled():
+            _kill(proc)
+            return "cancelled"
+        if deadline is not None and time.monotonic() >= deadline:
+            _kill(proc)
+            return "timeout"
+        if on_output is not None and time.monotonic() - shown_at >= LIVE_SECONDS:
+            size = log_path.stat().st_size
+            if size != shown_size:
+                shown_size, shown_at = size, time.monotonic()
+                with contextlib.suppress(Exception):
+                    on_output("\n".join(_tail(log_path)[0]))
+        time.sleep(POLL_SECONDS)
+    return None
 
-    def _maybe_emit_live(self, *, force: bool = False) -> None:
-        if self.on_output is None:
-            return
-        now_mono = time.monotonic()
-        with self._buf_lock:
-            cur_sizes = (len(self._out_buf), len(self._err_buf))
-            if cur_sizes == (0, 0) or cur_sizes == self._last_sizes:
-                return
-            if not force and (now_mono - self._last_emit) < 0.08:
-                return
-            out_snap = bytes(self._out_buf)
-            err_snap = bytes(self._err_buf)
-            out_ovf = self._out_overflow[0]
-            err_ovf = self._err_overflow[0]
-            self._last_sizes = cur_sizes
-            self._last_emit = now_mono
-        stream_secs = _format_shell_streams(out_snap, out_ovf, err_snap, err_ovf)
-        if stream_secs:
-            with contextlib.suppress(Exception):
-                self.on_output("\n".join(stream_secs))
 
-    def _wait_for_exit(self, proc: subprocess.Popen[bytes]) -> str:
-        deadline = time.monotonic() + self.timeout
-        while True:
-            rc = proc.poll()
-            if rc is not None:
-                return str(rc)
-            self._maybe_emit_live()
-            if self.is_cancelled is not None and self.is_cancelled():
-                _kill_process_group(proc)
-                return "cancelled"
-            if time.monotonic() >= deadline:
-                _kill_process_group(proc)
-                return "timeout"
-            time.sleep(0.05)
-
-    def _build_result(self, state_status: str) -> str:
-        sections = [f"exit_code: {state_status}"]
-        if state_status == "cancelled":
-            sections.append("[command cancelled by user]")
-        elif state_status == "timeout":
-            sections.append(f"[timed out after {self.timeout}s]")
-
-        with self._buf_lock:
-            out_final = bytes(self._out_buf)
-            err_final = bytes(self._err_buf)
-            out_ovf_final = self._out_overflow[0]
-            err_ovf_final = self._err_overflow[0]
-
-        sections.extend(
-            _format_shell_streams(out_final, out_ovf_final, err_final, err_ovf_final)
-        )
-        return "\n".join(sections)
-
-    def run(self) -> str:
-        proc = self._start()
-        t_out = threading.Thread(
-            target=self._drain,
-            args=(proc.stdout, self._out_buf, self._out_overflow),
-            daemon=True,
-        )
-        t_err = threading.Thread(
-            target=self._drain,
-            args=(proc.stderr, self._err_buf, self._err_overflow),
-            daemon=True,
-        )
-        try:
-            t_out.start()
-            t_err.start()
-            state_status = self._wait_for_exit(proc)
-            join_wait = 0.5 if state_status in ("cancelled", "timeout") else 2.0
-            t_out.join(timeout=join_wait)
-            t_err.join(timeout=join_wait)
-        except BaseException:
-            # e.g. Ctrl-C in one-shot mode: the child runs in its own session
-            # and never sees the SIGINT, so it must be killed explicitly.
-            _kill_process_group(proc)
-            raise
-        finally:
-            for pipe in (proc.stdout, proc.stderr):
-                if pipe is not None:
-                    with contextlib.suppress(OSError):
-                        pipe.close()
-
-        return self._build_result(state_status)
+def _status(
+    proc: subprocess.Popen[bytes], stopped: str | None, timeout: int | None
+) -> str:
+    """How the command ended, for the status line."""
+    if stopped == "cancelled":
+        return "Cancelled by user"
+    if stopped == "timeout":
+        return f"Timed out after {timeout} second{'' if timeout == 1 else 's'}"
+    if proc.returncode < 0:
+        return f"Killed by signal {-proc.returncode}"
+    return f"Exit code {proc.returncode}"
 
 
 def _run_shell(
@@ -218,36 +147,62 @@ def _run_shell(
     *,
     is_cancelled: Callable[[], bool] | None = None,
     on_output: Callable[[str], None] | None = None,
-) -> str:
+) -> ToolExecutionResult:
     command = str(args["command"])
-    timeout = min(max(1, int(args.get("timeout") or 30)), 120)
-    return _ShellRunner(
-        root,
-        command,
-        timeout,
-        is_cancelled=is_cancelled,
-        on_output=on_output,
-    ).run()
+    timeout = positive_int_arg(args, "timeout")
+
+    # The full output is kept, so a cut-off result never means running again
+    with tempfile.NamedTemporaryFile(
+        prefix="potagent-shell-", suffix=".log", delete=False
+    ) as log:
+        log_path = Path(log.name)
+        proc = _start(root, command, log)
+    try:
+        stopped = _wait(proc, log_path, timeout, is_cancelled, on_output)
+    except BaseException:
+        # Ctrl+C in one-shot mode: the command is in its own process group,
+        # so it never got the SIGINT and must be stopped here
+        _kill(proc)
+        raise
+
+    lines, line_cut = _tail(log_path)
+    status = [_status(proc, stopped, timeout)]
+    total = _count_lines(log_path)
+    if line_cut:
+        status.append(f"Showing the last {MAX_BYTES // 1024} KB of line {total}")
+    elif len(lines) < total:
+        status.append(f"Showing lines {total - len(lines) + 1}-{total} of {total}")
+    status.append(f"Full output: {log_path}")
+
+    output = "\n".join(lines) if lines else "(no output)"
+    return ToolExecutionResult(
+        # No period after the path, so it can't be copied as part of it
+        f"{output}\n[{'. '.join(status)}]",
+        is_error=stopped is not None or proc.returncode != 0,
+    )
 
 
 def make_run_shell_tool(root: Path) -> ToolSpec:
-    """Create the workspace-scoped run_shell tool specification."""
+    """Create the run_shell tool specification."""
     return ToolSpec(
         name="run_shell",
         description=(
-            "Execute a shell command in the workspace directory (interruptible "
-            "and tail-truncated so errors stay visible)."
+            "Run a command in bash in the workspace folder. stdout and stderr are "
+            f"combined; the last {MAX_LINES} lines or {MAX_BYTES // 1024} KB are "
+            "shown, and the full output is saved to the file named at the end. "
+            "There is no timeout unless one is given. stdin is closed, so "
+            "commands that ask for input fail instead of waiting."
         ),
         parameters={
             "type": "object",
             "properties": {
                 "command": {
                     "type": "string",
-                    "description": "Shell command to execute.",
+                    "description": "Command to run.",
                 },
                 "timeout": {
                     "type": "integer",
-                    "description": "Timeout in seconds (1-120, default 30).",
+                    "description": "Seconds to let it run before stopping it.",
                 },
             },
             "required": ["command"],
