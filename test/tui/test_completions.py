@@ -38,6 +38,14 @@ def test_completion_menu_starts_afresh_when_the_text_changes() -> None:
     assert not menu.dismissed
     assert menu.selected(items) == 0
 
+    # After a command and a space nothing is highlighted, until Up or Down.
+    menu.follow("/tools ")
+    assert menu.selected(items) is None
+    menu.move(-1, len(items))
+    assert menu.selected(items) == len(items) - 1
+    menu.follow("/tools o")
+    assert menu.selected(items) == 0
+
 
 def test_slash_completions_and_prompt_preview() -> None:
     models = [

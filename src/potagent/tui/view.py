@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any
 from potagent.agent import implicit_system_prompt as agent_implicit_system_prompt
 from potagent.sessions import SessionSummary, list_sessions
 from potagent.tree import ChatEntry
-from potagent.tui.completions import get_completions
+from potagent.tui.completions import argument_hint, awaits_argument, get_completions
 from potagent.tui.overlays.base import overlay_frame
 from potagent.ui.ansi import (
     ASSISTANT_MARKER,
@@ -700,11 +700,19 @@ def _menu_overlay(menu_lines: Sequence[str], chat_height: int) -> Overlay | None
 
 
 def _ghost_text(tui: InlineTUI, items: list[CompletionItem]) -> str:
-    """The rest of the highlighted completion, drawn dimmed after the cursor."""
+    """
+    The rest of the highlighted completion, drawn dimmed after the cursor;
+    after a command and a space, its arguments, such as "[id|#]".
+    """
     text = tui._prompt.text
-    if not items or tui._prompt.cursor != len(text):
+    if tui._prompt.cursor != len(text):
         return ""
-    cand = items[tui._completion_menu.selected(items)].insert_text
+    if awaits_argument(text):
+        return argument_hint(text) if text.endswith(" ") else ""
+    idx = tui._completion_menu.selected(items)
+    if idx is None:
+        return ""
+    cand = items[idx].insert_text
     if len(cand) > len(text) and cand.lower().startswith(text.lower()):
         return cand[len(text) :]
     return ""
@@ -732,7 +740,7 @@ def draw_footer(tui: InlineTUI) -> None:
     items = active_completions(tui)
     menu_lines = render_command_menu(
         items,
-        tui._completion_menu.selected(items) if items else 0,
+        tui._completion_menu.selected(items),
         width=cols,
         use_color=use_color,
     )

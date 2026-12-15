@@ -4,16 +4,14 @@ from __future__ import annotations
 
 import io
 import threading
-from pathlib import Path
 
 from potagent.config import Config
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import ModelInfo
-from potagent.sessions import SessionSummary
 from potagent.tui.app import InlineTUI
 from potagent.tui.overlays.base import PickerOverlay, run_overlay
 from potagent.ui.ansi import strip_ansi
-from potagent.ui.pickers import SessionPickerState, render_session_picker
+from potagent.ui.pickers import ModelPickerState, render_model_picker
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text
 
@@ -150,26 +148,6 @@ def test_non_blocking_load_queues_prompt_until_ready() -> None:
         assert tui._pending_prompts == []
 
 
-def _sessions(count: int) -> list[SessionSummary]:
-    return [
-        SessionSummary(
-            id=f"session-{i:02d}",
-            path=Path(f"/tmp/session-{i:02d}.jsonl"),
-            workspace="/tmp/repo",
-            created_at=0.0,
-            updated_at=0.0,
-            turn_count=1,
-            branch_count=1,
-        )
-        for i in range(count)
-    ]
-
-
-def _picked_id(picker: SessionPickerState) -> str | None:
-    session = picker.selected_session()
-    return session.id if session is not None else None
-
-
 def _router_tui(url: str, client: LlamaClient) -> InlineTUI:
     return InlineTUI(
         config=Config(server_url=url),
@@ -187,14 +165,14 @@ def _router_tui(url: str, client: LlamaClient) -> InlineTUI:
 def test_background_redraw_draws_the_picker_over_the_chat_and_footer() -> None:
     with _mock_server("router") as (url, _state):
         tui = _router_tui(url, LlamaClient(url))
-        picker = SessionPickerState(_sessions(3))
+        picker = ModelPickerState(tui.models, active_model="model-a")
         renders = [0]
 
         def render_fn(
-            state: SessionPickerState, **kw: object
+            state: ModelPickerState, **kw: object
         ) -> tuple[list[str], int, int]:
             renders[0] += 1
-            return render_session_picker(state, **kw)  # type: ignore[arg-type]
+            return render_model_picker(state, **kw)  # type: ignore[arg-type]
 
         calls = [0]
 
@@ -209,9 +187,7 @@ def test_background_redraw_draws_the_picker_over_the_chat_and_footer() -> None:
             worker.join(timeout=5.0)
             assert renders[0] == before + 1
             frame = tui._last_frame_plain
-            picker_row = next(
-                i for i, row in enumerate(frame) if "Resume Session" in row
-            )
+            picker_row = next(i for i, row in enumerate(frame) if "Select Model" in row)
             assert picker_row < tui._chat_height
             # The footer is still drawn under the picker.
             assert any("model-a" in row for row in frame[tui._chat_height :])
@@ -224,29 +200,30 @@ def test_background_redraw_draws_the_picker_over_the_chat_and_footer() -> None:
 
 
 def test_picker_overlay_keys_filter_page_and_pick() -> None:
-    picker = SessionPickerState(_sessions(30))
+    models = [ModelInfo(id=f"model-{i:02d}") for i in range(30)]
+    picker = ModelPickerState(models)
     tabs: list[str] = []
     box = PickerOverlay(
-        picker, render_session_picker, max_visible=10, on_tab=lambda: tabs.append("tab")
+        picker, render_model_picker, max_visible=10, on_tab=lambda: tabs.append("tab")
     )
     lines, metas, cursor = box.render(80, 20, False)
     assert len(lines) == len(metas) == 14
     assert cursor == (1, 11)
-    assert "Enter resume" in lines[-1]
+    assert "Esc cancel" in lines[-1]
     assert metas[0].max_col == 0 and metas[3].max_col == 77
 
     assert box.handle_key("page_down", "") is None
-    assert _picked_id(picker) == "session-10"
+    assert picker.selected_id() == "model-10"
     for _ in range(5):
         box.handle_key("page_down", "")
-    assert _picked_id(picker) == "session-29"
+    assert picker.selected_id() == "model-29"
     box.scroll(-3)
-    assert _picked_id(picker) == "session-26"
+    assert picker.selected_id() == "model-26"
     box.handle_key("tab", "")
     assert tabs == ["tab"]
-    for ch in "session-07":
+    for ch in "model-07":
         box.handle_key("char", ch)
-    assert _picked_id(picker) == "session-07"
+    assert picker.selected_id() == "model-07"
     assert box.handle_key("enter", "") is True
     assert box.handle_key("esc", "") is False
 

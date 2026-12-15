@@ -195,7 +195,7 @@ PICKER_FRAME_ROWS = 4
 
 class PickerOverlay:
     """
-    A filterable list over the chat, such as the /resume picker. Enter
+    A filterable list over the chat, such as the /model picker. Enter
     picks the selected row, Esc closes the box, typing filters the list,
     and on_tab, when given, runs on Tab.
     """

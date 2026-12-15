@@ -129,7 +129,7 @@ def render_todo_list(
 
 def render_command_menu(
     completions: list[CompletionItem],
-    selected: int,
+    selected: int | None,
     *,
     width: int,
     max_rows: int = 6,
@@ -139,14 +139,15 @@ def render_command_menu(
     The slash-command menu drawn over the bottom of the chat, just above the
     prompt box: a rule, then one full-width row per item, so no chat text
     shows beside them. The selected item is marked like the user's messages.
-    Only max_rows items show, scrolled to keep the selected one in view.
+    Only max_rows items show, scrolled to keep the selected one in view;
+    with none selected, from the top.
     """
     if not completions:
         return []
     box_w = max(1, width)
     dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
-    sel = selected
+    sel = -1 if selected is None else selected
     if len(completions) > max_rows:
         half = max_rows // 2
         c_start = max(0, min(sel - half, len(completions) - max_rows))

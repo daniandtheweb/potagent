@@ -38,6 +38,7 @@ from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
 from potagent.tui.completions import CompletionMenu, accepted_text, parse_index
 from potagent.tui.overlays.base import OverlayBox
+from potagent.tui.overlays.model_picker import open_model_picker
 from potagent.tui.overlays.session_picker import open_session_picker
 from potagent.ui.ansi import (
     DIM,
@@ -548,7 +549,12 @@ class InlineTUI:
             return True
         accept_right = kind == "right" and self._prompt.cursor == len(self._prompt.text)
         if kind == "tab" or accept_right:
-            chosen = items[menu.selected(items)]
+            # With nothing highlighted, Tab takes the first item; Right
+            # only takes a highlighted one.
+            idx = menu.selected(items)
+            if idx is None and kind == "right":
+                return False
+            chosen = items[idx or 0]
             self._prompt.set_text(sanitize_prompt_text(accepted_text(chosen)))
             return True
         if kind == "esc":
@@ -558,8 +564,8 @@ class InlineTUI:
 
     def _resolve_submitted_text(self, items: list[CompletionItem]) -> str | None:
         submitted = self._prompt.text.strip()
-        if items and submitted:
-            idx = self._completion_menu.selected(items)
+        idx = self._completion_menu.selected(items)
+        if idx is not None and submitted:
             cand = items[idx].insert_text
             if cand.endswith(" "):
                 self._prompt.set_text(sanitize_prompt_text(cand))
@@ -612,7 +618,7 @@ class InlineTUI:
             return True
         if self.server.mode == "router" and self.active_model is None:
             self._append_chat(self._c(YELLOW, "Select a model first with /model."), "")
-            tui_commands.offer_models(self)
+            open_model_picker(self, next_key)
             return True
         self._run_stream_turn(submitted, poll_stdin=poll_stdin)
         return True
@@ -723,7 +729,7 @@ class InlineTUI:
             if self._sessions_dir is not None:
                 open_session_picker(self, next_key)
         if self.server.mode == "router" and self.active_model is None:
-            tui_commands.offer_models(self)
+            open_model_picker(self, next_key)
 
         while True:
             self._drain_pending_prompts(poll_stdin=poll_stdin)

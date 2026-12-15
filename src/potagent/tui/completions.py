@@ -14,12 +14,21 @@ from potagent.ui.footer import CompletionItem
 from potagent.ui.pickers import tree_node_icon
 
 
+def awaits_argument(text: str) -> bool:
+    """Whether the prompt holds a command and a space, with no argument yet."""
+    if not text.startswith("/") or "\n" in text or " " not in text:
+        return False
+    return not text.split(" ", 1)[1].strip()
+
+
 @dataclass
 class CompletionMenu:
     """The slash-command menu's highlight, for the prompt text it was made for.
 
-    New prompt text starts the menu afresh: the first item highlighted, and
-    the menu shown again after Esc hid it.
+    New prompt text starts the menu afresh, shown again after Esc hid it.
+    The first item is highlighted, except after a command and a space: the
+    menu then lists the arguments with none highlighted, so Enter runs the
+    command bare, until an argument is typed or Up/Down picks one.
     """
 
     index: int = 0
@@ -29,19 +38,24 @@ class CompletionMenu:
     def follow(self, text: str) -> None:
         """Start afresh if the prompt text changed since the last call."""
         if text != self._text:
-            self.index = 0
+            self.index = -1 if awaits_argument(text) else 0
             self.dismissed = False
             self._text = text
 
     def move(self, step: int, count: int) -> None:
+        if self.index < 0:
+            self.index = 0 if step > 0 else count - 1
+            return
         self.index = (self.index + step) % count
 
-    def selected(self, items: list[CompletionItem]) -> int:
-        """Where the highlight is in items, which must not be empty.
+    def selected(self, items: list[CompletionItem]) -> int | None:
+        """Where the highlight is in items, or None when nothing is.
 
         The list can shrink under a highlight that stays put, as when the
         sessions are listed again.
         """
+        if self.index < 0 or not items:
+            return None
         return min(self.index, len(items) - 1)
 
 
@@ -137,6 +151,15 @@ def available_effort_levels(caps: ThinkingCaps | None) -> tuple[str, ...]:
         for lvl in VALID_THINKING_EFFORTS
         if caps is None or lvl not in caps.effort_rejected
     )
+
+
+def argument_hint(text: str) -> str:
+    """The arguments of the command in text, such as "[id|#]", or ""."""
+    name = text.split(" ", 1)[0].lower()
+    for cmd in SLASH_COMMANDS:
+        if name == cmd.name or name in cmd.aliases:
+            return cmd.args
+    return ""
 
 
 def accepted_text(item: CompletionItem) -> str:

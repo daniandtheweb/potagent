@@ -60,11 +60,12 @@ def test_inline_tui_user_style_copy_and_command_completion() -> None:
                         ("mouse", f"<0;7;{row1}m"),
                         ("mouse", f"<64;5;{row1}M"),
                         ("mouse", f"<65;5;{row1}M"),
-                        # /mo + Enter leaves "/model " in the prompt, listing
-                        # the models; gem + Tab + Enter starts an async load
+                        # Test /mo + Enter -> opens /model picker; Esc closes
                         *keys_from_text("/mo"),
                         ("enter", ""),
-                        *keys_from_text("gem"),
+                        ("esc", ""),
+                        # Test /model gem + Tab + Enter -> starts async load
+                        *keys_from_text("/model gem"),
                         ("tab", ""),
                         ("enter", ""),
                     ]
@@ -98,6 +99,7 @@ def test_inline_tui_user_style_copy_and_command_completion() -> None:
         assert "[thinking]" not in output
         assert copied == [f"{USER_MARKER} hello"]
         assert "Copied 7 chars" in output
+        assert "Select Model" in output
         assert "Let me think." in output
         assert "Hello world!" in output
         assert tui.messages == [
@@ -351,6 +353,58 @@ def test_esc_hides_completions_until_the_prompt_changes() -> None:
         assert tui._prompt.text == items[0].insert_text + " "
         # The space after the command name brings up its arguments.
         assert active_completions(tui)
+
+
+def test_enter_after_a_command_and_space_runs_it_bare() -> None:
+    with _mock_server("router") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="model-a",
+            n_ctx=32768,
+            out=io.StringIO(),
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+
+        def press(kind: str, val: str = "") -> None:
+            tui._process_key(kind, val, lambda: ("eof", ""), poll_stdin=False)
+
+        # "/model " lists the models with none highlighted, and the prompt
+        # shows the command's arguments after the cursor.
+        for ch in "/mo":
+            press("char", ch)
+        press("tab")
+        assert tui._prompt.text == "/model "
+        items = active_completions(tui)
+        assert items
+        assert tui._completion_menu.selected(items) is None
+        tui._draw_footer()
+        assert any("/model [id|#]" in row for row in tui._last_frame_plain)
+
+        # Right takes nothing; Enter runs /model bare, opening the picker.
+        press("right")
+        assert tui._prompt.text == "/model "
+        frames: list[list[str]] = []
+
+        def picker_key() -> tuple[str, str]:
+            frames.append(list(tui._last_frame_plain))
+            return ("esc", "")
+
+        tui._process_key("enter", "", picker_key, poll_stdin=False)
+        assert any("Select Model" in row for row in frames[0])
+        assert tui.active_model == "model-a"
+
+        # Down highlights the first model; typing an argument does too.
+        for ch in "/model ":
+            press("char", ch)
+        press("down")
+        assert tui._completion_menu.selected(active_completions(tui)) == 0
+        press("char", "g")
+        assert tui._completion_menu.selected(active_completions(tui)) == 0
 
 
 def test_command_menu_is_drawn_over_the_chat_without_moving_it() -> None:

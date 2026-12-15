@@ -1,4 +1,4 @@
-"""Tests for the tree and session modal pickers."""
+"""Tests for model, tree, and session modal pickers."""
 
 from __future__ import annotations
 
@@ -12,11 +12,42 @@ from potagent.ui.ansi import (
     display_width,
 )
 from potagent.ui.pickers import (
+    ModelPickerState,
     SessionPickerState,
     TreePickerState,
+    render_model_picker,
     render_session_picker,
     render_tree_picker,
 )
+
+
+def test_model_picker_state_sorting_filtering_navigation_and_server_label() -> None:
+    models = [
+        ModelInfo(id="z-unloaded", status="unloaded"),
+        ModelInfo(id="a-loaded", status="loaded", n_ctx=32768),
+        ModelInfo(id="gemma-3-4b", status="sleeping"),
+    ]
+    picker = ModelPickerState(
+        models,
+        active_model="a-loaded",
+        server_label="llama-server (router)",
+    )
+    assert [m.id for m in picker.filtered()] == ["a-loaded", "gemma-3-4b", "z-unloaded"]
+    assert picker.selected_id() == "a-loaded"
+
+    lines, _, _ = render_model_picker(picker, width=80, use_color=False)
+    rendered = "\n".join(lines)
+    assert "❱ ✓ a-loaded" in rendered
+    assert "llama-server (router) [current · loaded | ctx 32,768]" in rendered
+    assert "llama-server (router) [sleeping]" in rendered
+    assert "llama-server (router) [unloaded]" in rendered
+    for line in lines:
+        assert display_width(line) <= 80
+
+    picker.move(1)
+    assert picker.selected_id() == "gemma-3-4b"
+    picker.set_query("z-un")
+    assert picker.selected_id() == "z-unloaded"
 
 
 def test_tree_picker_render_and_completions() -> None:
