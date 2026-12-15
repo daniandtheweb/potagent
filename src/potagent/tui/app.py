@@ -38,7 +38,6 @@ from potagent.tui import streaming as tui_streaming
 from potagent.tui import view as tui_view
 from potagent.tui.completions import CompletionMenu, accepted_text, parse_index
 from potagent.tui.overlays.base import OverlayBox
-from potagent.tui.overlays.model_picker import open_model_picker
 from potagent.tui.overlays.session_picker import open_session_picker
 from potagent.ui.ansi import (
     DIM,
@@ -613,7 +612,7 @@ class InlineTUI:
             return True
         if self.server.mode == "router" and self.active_model is None:
             self._append_chat(self._c(YELLOW, "Select a model first with /model."), "")
-            open_model_picker(self, next_key)
+            tui_commands.offer_models(self)
             return True
         self._run_stream_turn(submitted, poll_stdin=poll_stdin)
         return True
@@ -724,7 +723,7 @@ class InlineTUI:
             if self._sessions_dir is not None:
                 open_session_picker(self, next_key)
         if self.server.mode == "router" and self.active_model is None:
-            open_model_picker(self, next_key)
+            tui_commands.offer_models(self)
 
         while True:
             self._drain_pending_prompts(poll_stdin=poll_stdin)

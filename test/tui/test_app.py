@@ -60,12 +60,11 @@ def test_inline_tui_user_style_copy_and_command_completion() -> None:
                         ("mouse", f"<0;7;{row1}m"),
                         ("mouse", f"<64;5;{row1}M"),
                         ("mouse", f"<65;5;{row1}M"),
-                        # Test /mo + Enter -> opens /model picker; Esc closes
+                        # /mo + Enter leaves "/model " in the prompt, listing
+                        # the models; gem + Tab + Enter starts an async load
                         *keys_from_text("/mo"),
                         ("enter", ""),
-                        ("esc", ""),
-                        # Test /model gem + Tab + Enter -> starts async load
-                        *keys_from_text("/model gem"),
+                        *keys_from_text("gem"),
                         ("tab", ""),
                         ("enter", ""),
                     ]
@@ -99,7 +98,6 @@ def test_inline_tui_user_style_copy_and_command_completion() -> None:
         assert "[thinking]" not in output
         assert copied == [f"{USER_MARKER} hello"]
         assert "Copied 7 chars" in output
-        assert "Select Model" in output
         assert "Let me think." in output
         assert "Hello world!" in output
         assert tui.messages == [

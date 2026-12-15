@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from potagent.providers.types import ModelInfo
+from pathlib import Path
+
+from potagent.sessions import SessionSummary
 from potagent.ui.ansi import (
     CYAN,
     RESET,
@@ -13,10 +15,7 @@ from potagent.ui.ansi import (
     wrap_ansi_lines,
 )
 from potagent.ui.footer import StatusBar, render_prompt_box, render_status_bar
-from potagent.ui.pickers import (
-    ModelPickerState,
-    render_model_picker,
-)
+from potagent.ui.pickers import SessionPickerState, render_session_picker
 from potagent.ui.prompt import PromptBuffer
 from potagent.ui.screen import (
     HIDE_CURSOR,
@@ -81,15 +80,22 @@ def test_full_screen_preserves_right_border_and_anchors_bottom() -> None:
     s_body = scrolled.split("\033[H", 1)[1].rsplit("\033[", 1)[0]
     assert strip_ansi(s_body.split("\n")[0]) == "line 0"
 
-    picker = ModelPickerState(
+    picker = SessionPickerState(
         [
-            ModelInfo(id="model-a", status="loaded", n_ctx=32768),
-            ModelInfo(id="ggml-org/gemma-3-4b-it-GGUF:Q4_K_M", status="unloaded"),
-        ],
-        active_model="model-a",
+            SessionSummary(
+                id="0123456789abcdef",
+                path=Path("/tmp/s.jsonl"),
+                workspace="/tmp/repo",
+                created_at=0.0,
+                updated_at=0.0,
+                turn_count=3,
+                branch_count=1,
+                model="ggml-org/gemma-3-4b-it-GGUF:Q4_K_M",
+            )
+        ]
     )
-    p_lines, p_row, p_col = render_model_picker(picker, width=60, use_color=True)
-    assert "Select Model" in strip_ansi(p_lines[0])
+    p_lines, p_row, p_col = render_session_picker(picker, width=60, use_color=True)
+    assert "Resume Session" in strip_ansi(p_lines[0])
     assert p_row == 1
     assert p_col >= 11
     for line in p_lines:

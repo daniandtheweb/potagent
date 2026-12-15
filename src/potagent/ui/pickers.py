@@ -1,4 +1,4 @@
-"""Filterable modal picker state models and boxed picker renderers."""
+"""Filterable modal picker states and boxed picker renderers."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from potagent.providers.models import sort_models
-from potagent.providers.types import ModelInfo
 from potagent.sessions import SessionSummary, format_relative_time
 from potagent.tree import TreeRow
 from potagent.ui.ansi import (
@@ -65,48 +63,6 @@ class _PickerStateBase:
             return None
         idx = max(0, min(self.selected_idx, len(matches) - 1))
         return matches[idx]
-
-
-@dataclass
-class ModelPickerState(_PickerStateBase):
-    """State for the /model selector."""
-
-    models: list[ModelInfo]
-    active_model: str | None = None
-    server_label: str = ""
-    query: str = ""
-    selected_idx: int = 0
-
-    def __post_init__(self) -> None:
-        self.models = sort_models(self.models)
-        if self.active_model:
-            for i, m in enumerate(self.models):
-                if m.id == self.active_model:
-                    self.selected_idx = i
-                    break
-
-    def filtered(self) -> list[ModelInfo]:
-        needle = self.query.strip().lower()
-        if not needle:
-            return self.models
-        return [m for m in self.models if needle in m.id.lower()]
-
-    def set_query(self, query: str) -> None:
-        self.query = query
-        matches = self.filtered()
-        if not matches:
-            self.selected_idx = 0
-        elif self.active_model:
-            self.selected_idx = next(
-                (i for i, m in enumerate(matches) if m.id == self.active_model),
-                0,
-            )
-        else:
-            self.selected_idx = 0
-
-    def selected_id(self) -> str | None:
-        match = self._selected_match()
-        return match.id if match is not None else None
 
 
 @dataclass
@@ -266,65 +222,6 @@ def _render_picker_box(
     lines.append(bottom)
     cursor_col = min(box_w - 2, 3 + len(filter_prefix) + display_width(q_vis))
     return lines, 1, cursor_col
-
-
-def render_model_picker(
-    state: ModelPickerState,
-    *,
-    width: int,
-    max_visible: int = 10,
-    use_color: bool = True,
-) -> tuple[list[str], int, int]:
-    """Render boxed model picker and return (lines, cursor_row, cursor_col)."""
-    dim_c = DIM if use_color else ""
-    sel_c = BOLD if use_color else ""
-    rst = RESET if use_color else ""
-
-    def _fmt(m: ModelInfo, is_sel: bool, inner_w: int) -> str:
-        pointer = (f"{CYAN}>{rst}" if use_color else ">") if is_sel else " "
-        star = "*" if state.active_model and m.id == state.active_model else " "
-        ctx = f" | ctx {m.n_ctx:,}" if m.n_ctx else ""
-        badge_plain = f"[{m.status}{ctx}]"
-        if use_color:
-            if m.status == "loaded":
-                badge_c = GREEN
-            elif m.status in ("loading", "sleeping"):
-                badge_c = YELLOW
-            else:
-                badge_c = dim_c
-            badge = f"{badge_c}{badge_plain}{rst}"
-        else:
-            badge = badge_plain
-        right_plain = badge_plain
-        right_rendered = badge
-        if state.server_label:
-            lbl_w = display_width(state.server_label)
-            if inner_w - 5 - lbl_w - 1 - display_width(badge_plain) >= 6:
-                lbl_s = (
-                    f"{dim_c}{state.server_label}{rst}"
-                    if use_color
-                    else state.server_label
-                )
-                right_plain = f"{state.server_label} {badge_plain}"
-                right_rendered = f"{lbl_s} {badge}"
-        mid = truncate_display(m.id, max(6, inner_w - 5 - display_width(right_plain)))
-        id_rendered = f"{sel_c}{mid}{rst}" if is_sel else mid
-        left_part = f"{pointer} {star} {id_rendered}"
-        space = max(1, inner_w - display_width(left_part) - display_width(right_plain))
-        return f"{left_part}{' ' * space}{right_rendered}"
-
-    return _render_picker_box(
-        title=" Select Model ",
-        query=state.query,
-        matches=state.filtered(),
-        selected_idx=state.selected_idx,
-        empty_label="(no matching models)",
-        hint_text=" ↑/↓ navigate • type to filter • Enter select & load • Esc cancel ",
-        format_row=_fmt,
-        width=width,
-        max_visible=max_visible,
-        use_color=use_color,
-    )
 
 
 def render_tree_picker(

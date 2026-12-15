@@ -20,7 +20,6 @@ from potagent.tui.overlays.base import KeyReader
 from potagent.tui.overlays.config import show_config
 from potagent.tui.overlays.context import show_context, show_message, show_summary
 from potagent.tui.overlays.help import show_help
-from potagent.tui.overlays.model_picker import open_model_picker
 from potagent.tui.overlays.props import show_props
 from potagent.tui.overlays.session_picker import open_session_picker
 from potagent.tui.overlays.thinking import show_thinking, thinking_usage_text
@@ -271,7 +270,15 @@ def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
 
 
-def _cmd_model(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
+def offer_models(tui: InlineTUI) -> None:
+    """Put "/model " in the prompt, so the completion menu lists the models."""
+    if not tui.models:
+        tui._append_chat(tui._c(YELLOW, "No models reported by server."), "")
+        return
+    tui._prompt.set_text("/model ")
+
+
+def _cmd_model(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
     if tui.server.mode != "router":
         ctx = f" (ctx {tui.n_ctx:,})" if tui.n_ctx else ""
         tui._append_chat(
@@ -283,17 +290,17 @@ def _cmd_model(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
             "",
         )
         return
-    if not arg:
-        open_model_picker(tui, next_key)
-        return
     try:
         tui.models = tui._server_call(tui.client.list_models, note="Fetching models...")
     except LlamaError as exc:
         tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
         return
+    if not arg:
+        offer_models(tui)
+        return
     target = resolve_model_arg(arg, tui.models)
     if not target or target not in {m.id for m in tui.models}:
-        msg = f"Unknown model {arg!r}. Use /model to pick interactively."
+        msg = f"Unknown model {arg!r}. Type /model and pick one from the list."
         tui._append_chat(tui._c(YELLOW, msg), "")
         return
     tui._switch_and_load_model(target)
