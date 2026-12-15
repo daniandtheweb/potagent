@@ -17,6 +17,9 @@ from potagent.ui.selection import RowMeta
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
 
+# Reads the next key as (kind, value), waiting for one
+KeyReader = Callable[[], tuple[str, str]]
+
 # The copy button of an info panel copies tui._code_contents[PANEL_BLOCK_ID].
 PANEL_BLOCK_ID = "panel"
 MAX_BOX_WIDTH = 100
@@ -77,9 +80,7 @@ def overlay_frame(tui: InlineTUI, cols: int, chat_height: int) -> Overlay | None
     return Overlay(lines, metas, top, left, cursor)
 
 
-def run_overlay(
-    tui: InlineTUI, box: OverlayBox, next_key: Callable[[], tuple[str, str]]
-) -> bool:
+def run_overlay(tui: InlineTUI, box: OverlayBox, next_key: KeyReader) -> bool:
     """Show box over the chat until it is confirmed (True) or closed (False)."""
     with tui._render_lock:
         tui._overlay = box
@@ -172,9 +173,7 @@ class InfoPanel:
         self.offset = max(0, min(self.offset + delta, self._max_scroll))
 
 
-def show_panel(
-    tui: InlineTUI, title: str, body: str, next_key: Callable[[], tuple[str, str]]
-) -> None:
+def show_panel(tui: InlineTUI, title: str, body: str, next_key: KeyReader) -> None:
     """Show body in a scrollable panel over the chat until it is closed."""
     # The [ Copy ] button copies the text without its colours.
     tui._code_contents[PANEL_BLOCK_ID] = strip_ansi(body)

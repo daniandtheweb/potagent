@@ -17,14 +17,13 @@ from potagent.providers.events import (
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import ModelProps, ThinkingCaps
 from potagent.tui.app import InlineTUI
-from potagent.tui.commands import (
-    _COMMANDS,
+from potagent.tui.commands import _COMMANDS, handle_slash
+from potagent.tui.completions import SLASH_COMMANDS
+from potagent.tui.overlays.thinking import (
     format_bool_opt,
-    handle_slash,
     thinking_caps_lines,
     thinking_usage_text,
 )
-from potagent.tui.completions import SLASH_COMMANDS
 from potagent.ui.ansi import display_width
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text, record_panels
