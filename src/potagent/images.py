@@ -72,6 +72,96 @@ def sniff_image_mime(data: bytes) -> str | None:
     return None
 
 
+def sniff_unsupported_media(data: bytes) -> str | None:
+    """What kind of file the bytes are when it looks like media llama.cpp can't take.
+
+    Returns a name such as "WebP image" or "PDF document", or None. llama.cpp
+    reads images with stb_image, which has no WebP, TIFF, HEIC or AVIF
+    decoder (WebP only works on builds with the video decoder), and it takes
+    no documents at all.
+    """
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "WebP image"
+    if data.startswith(b"%PDF-"):
+        return "PDF document"
+    if data.startswith((b"II*\x00", b"MM\x00*")):
+        return "TIFF image"
+    if data[4:8] == b"ftyp":
+        brand = data[8:12]
+        if brand in (b"avif", b"avis"):
+            return "AVIF image"
+        if brand in (b"heic", b"heix", b"mif1", b"msf1"):
+            return "HEIC image"
+    return None
+
+
+def _jpeg_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Width and height from a JPEG's frame header, found by walking its segments."""
+    pos = 2
+    while pos + 9 <= len(data):
+        if data[pos] != 0xFF:
+            return None
+        marker = data[pos + 1]
+        # Fill bytes and markers that carry no length
+        if marker == 0xFF or marker == 0x01 or 0xD0 <= marker <= 0xD7:
+            pos += 1 if marker == 0xFF else 2
+            continue
+        length = int.from_bytes(data[pos + 2 : pos + 4], "big")
+        # SOF0-SOF15 hold the size; C4, C8 and CC are other tables
+        if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+            height = int.from_bytes(data[pos + 5 : pos + 7], "big")
+            width = int.from_bytes(data[pos + 7 : pos + 9], "big")
+            return width, height
+        pos += 2 + length
+    return None
+
+
+def _image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Width and height as the header states them, which may be zero."""
+    mime = sniff_image_mime(data)
+    if mime == "image/png" and len(data) >= 24:
+        return (
+            int.from_bytes(data[16:20], "big"),
+            int.from_bytes(data[20:24], "big"),
+        )
+    if mime == "image/gif" and len(data) >= 10:
+        return (
+            int.from_bytes(data[6:8], "little"),
+            int.from_bytes(data[8:10], "little"),
+        )
+    if mime == "image/bmp" and len(data) >= 26:
+        header_size = int.from_bytes(data[14:18], "little")
+        # The old OS/2 header stores 16-bit sizes
+        if header_size == 12:
+            return (
+                int.from_bytes(data[18:20], "little"),
+                int.from_bytes(data[20:22], "little"),
+            )
+        # A negative height means the rows are stored top-down
+        return (
+            int.from_bytes(data[18:22], "little", signed=True),
+            abs(int.from_bytes(data[22:26], "little", signed=True)),
+        )
+    if mime == "image/jpeg":
+        return _jpeg_dimensions(data)
+    return None
+
+
+def image_dimensions(data: bytes) -> tuple[int, int] | None:
+    """Width and height in pixels, read from the start of an image file.
+
+    Only the header is read, so the first bytes of the file are enough: a
+    few dozen for PNG, GIF and BMP. A JPEG keeps its size after its metadata
+    segments, which can take tens of KB. Returns None when the size can't be
+    found in the bytes given.
+    """
+    size = _image_dimensions(data)
+    # A zero size is a broken or placeholder header, not a real image size
+    if size is None or size[0] <= 0 or size[1] <= 0:
+        return None
+    return size
+
+
 def is_image_file(path: Path) -> bool:
     """Whether path is a readable file in a supported image format."""
     try:

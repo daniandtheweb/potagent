@@ -10,12 +10,14 @@ from potagent.images import (
     MAX_IMAGE_BYTES,
     ImageAttachment,
     build_user_content,
+    image_dimensions,
     load_image_file,
     message_image_count,
     message_text,
     next_image_number,
     parse_pasted_image_paths,
     sniff_image_mime,
+    sniff_unsupported_media,
     split_user_content,
     without_images,
 )
@@ -138,3 +140,64 @@ def test_message_helpers_ignore_image_data() -> None:
     assert next_image_number([msg], taken=[9]) == 10
     # A label somebody only typed does not reserve a number.
     assert next_image_number([{"role": "user", "content": "[Image #50]"}]) == 1
+
+
+def _png(width: int, height: int) -> bytes:
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + b"\x00\x00\x00\x0dIHDR"
+        + width.to_bytes(4, "big")
+        + height.to_bytes(4, "big")
+        + b"\x08\x02\x00\x00\x00"
+    )
+
+
+def _jpeg(width: int, height: int) -> bytes:
+    # SOI, an APP0 segment to skip, then the SOF0 frame header
+    app0 = b"\xff\xe0\x00\x10" + b"JFIF\x00" + b"\x00" * 9
+    sof0 = (
+        b"\xff\xc0\x00\x11\x08"
+        + height.to_bytes(2, "big")
+        + width.to_bytes(2, "big")
+        + b"\x03"
+        + b"\x00" * 9
+    )
+    return b"\xff\xd8" + app0 + sof0
+
+
+def test_image_dimensions() -> None:
+    assert image_dimensions(_png(640, 480)) == (640, 480)
+    assert image_dimensions(_jpeg(1920, 1080)) == (1920, 1080)
+    gif = b"GIF89a" + (32).to_bytes(2, "little") + (16).to_bytes(2, "little")
+    assert image_dimensions(gif) == (32, 16)
+
+    bmp_head = b"BM" + b"\x00" * 4 + b"\x00" * 4 + b"\x36\x00\x00\x00"
+    bmp = (
+        bmp_head
+        + (40).to_bytes(4, "little")
+        + (100).to_bytes(4, "little")
+        + (-50).to_bytes(4, "little", signed=True)
+    )
+    assert image_dimensions(bmp) == (100, 50)
+    os2 = bmp_head + (12).to_bytes(4, "little") + (7).to_bytes(2, "little")
+    os2 += (9).to_bytes(2, "little") + b"\x00" * 4
+    assert image_dimensions(os2) == (7, 9)
+
+    # A zero size is a broken header
+    assert image_dimensions(_png(0, 480)) is None
+    # Too short to hold the size, or not an image at all
+    assert image_dimensions(PNG[:12]) is None
+    assert image_dimensions(_jpeg(10, 10)[:20]) is None
+    assert image_dimensions(b"hello") is None
+
+
+def test_sniff_unsupported_media() -> None:
+    assert sniff_unsupported_media(b"RIFF\x00\x00\x00\x00WEBPVP8 ") == "WebP image"
+    assert sniff_unsupported_media(b"%PDF-1.7\n") == "PDF document"
+    assert sniff_unsupported_media(b"II*\x00\x08\x00") == "TIFF image"
+    assert sniff_unsupported_media(b"\x00\x00\x00\x1cftypavif") == "AVIF image"
+    assert sniff_unsupported_media(b"\x00\x00\x00\x18ftypheic") == "HEIC image"
+    # A RIFF file that is not WebP, such as a WAV, is left alone
+    assert sniff_unsupported_media(b"RIFF\x00\x00\x00\x00WAVEfmt ") is None
+    assert sniff_unsupported_media(PNG) is None
+    assert sniff_unsupported_media(b"plain text") is None
