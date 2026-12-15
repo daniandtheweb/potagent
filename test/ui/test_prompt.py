@@ -69,6 +69,29 @@ def test_prompt_buffer_editing_history_and_wrapping() -> None:
     assert buf.text == ""
 
 
+def test_set_text_keeps_chips_and_ends_history_browsing() -> None:
+    buf = PromptBuffer()
+    buf.push_history("first")
+    buf.push_history("/model")
+    buf.insert("draft")
+
+    # Accepting a completion while browsing history: Down must not swap the
+    # accepted text for a history entry or the saved draft.
+    buf.history_prev()
+    assert buf.text == "/model"
+    buf.set_text("/model qwen ")
+    buf.history_next()
+    assert buf.text == "/model qwen "
+    assert buf.cursor == len(buf.text)
+
+    # Restored prompt text keeps its image chips, cursor at the end.
+    restored = f"see {image_chip(2)} here"
+    buf.set_text(restored)
+    assert buf.text == restored
+    assert buf.cursor == len(restored)
+    assert split_image_chips(buf.text) == ["see ", 2, " here"]
+
+
 def test_render_context_bar_progress_states_and_colors() -> None:
     empty_bar = render_context_bar(0, 32768, use_color=False)
     assert "░░░░░░░░░░" in empty_bar

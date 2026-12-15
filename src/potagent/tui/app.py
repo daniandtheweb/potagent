@@ -52,6 +52,7 @@ from potagent.ui.prompt import (
     PromptBuffer,
     PromptFooter,
     expand_image_chips,
+    sanitize_prompt_text,
 )
 from potagent.ui.selection import RowMeta, Selection
 
@@ -556,8 +557,7 @@ class InlineTUI:
         accept_right = kind == "right" and self._prompt.cursor == len(self._prompt.text)
         if kind == "tab" or accept_right:
             idx = max(0, min(self._completion_idx, len(items) - 1))
-            self._prompt.text = items[idx].insert_text
-            self._prompt.cursor = len(self._prompt.text)
+            self._prompt.set_text(sanitize_prompt_text(items[idx].insert_text))
             self._completion_idx = 0
             self._completions_dismissed = False
             return True
@@ -572,8 +572,7 @@ class InlineTUI:
             idx = max(0, min(self._completion_idx, len(items) - 1))
             cand = items[idx].insert_text
             if cand.endswith(" "):
-                self._prompt.text = cand
-                self._prompt.cursor = len(self._prompt.text)
+                self._prompt.set_text(sanitize_prompt_text(cand))
                 self._completion_idx = 0
                 self._completions_dismissed = False
                 return None

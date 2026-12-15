@@ -123,31 +123,36 @@ class PromptBuffer:
     history_index: int | None = None
     _saved_draft: str = ""
 
-    def insert(self, value: str) -> None:
-        clean = sanitize_prompt_text(value)
-        self.text = self.text[: self.cursor] + clean + self.text[self.cursor :]
-        self.cursor += len(clean)
+    def _replace(self, start: int, end: int, new: str) -> None:
+        """Put new in place of text[start:end], with the cursor after it."""
+        self.text = self.text[:start] + new + self.text[end:]
+        self.cursor = start + len(new)
+        # Any edit leaves the history entry being browsed
         self.history_index = None
+
+    def set_text(self, text: str) -> None:
+        """Replace the whole prompt, with the cursor at its end.
+
+        The text must already be prompt text: sanitized, with image chips
+        only where images were attached. Outside text goes through
+        sanitize_prompt_text first.
+        """
+        self._replace(0, len(self.text), text)
+
+    def insert(self, value: str) -> None:
+        self._replace(self.cursor, self.cursor, sanitize_prompt_text(value))
 
     def insert_image(self, number: int) -> None:
         """Put the chip of an attached image at the cursor."""
-        chip = image_chip(number)
-        self.text = self.text[: self.cursor] + chip + self.text[self.cursor :]
-        self.cursor += 1
-        self.history_index = None
+        self._replace(self.cursor, self.cursor, image_chip(number))
 
     def backspace(self) -> None:
-        if self.cursor <= 0:
-            return
-        self.text = self.text[: self.cursor - 1] + self.text[self.cursor :]
-        self.cursor -= 1
-        self.history_index = None
+        if self.cursor > 0:
+            self._replace(self.cursor - 1, self.cursor, "")
 
     def delete(self) -> None:
-        if self.cursor >= len(self.text):
-            return
-        self.text = self.text[: self.cursor] + self.text[self.cursor + 1 :]
-        self.history_index = None
+        if self.cursor < len(self.text):
+            self._replace(self.cursor, self.cursor + 1, "")
 
     def move_left(self) -> None:
         if self.cursor > 0:
@@ -166,9 +171,7 @@ class PromptBuffer:
         self.cursor = len(self.text) if line_end == -1 else line_end
 
     def clear(self) -> None:
-        self.text = ""
-        self.cursor = 0
-        self.history_index = None
+        self._replace(0, len(self.text), "")
 
     def delete_word(self) -> None:
         if self.cursor <= 0:
@@ -178,9 +181,7 @@ class PromptBuffer:
             idx -= 1
         while idx > 0 and not self.text[idx - 1].isspace():
             idx -= 1
-        self.text = self.text[:idx] + self.text[self.cursor :]
-        self.cursor = idx
-        self.history_index = None
+        self._replace(idx, self.cursor, "")
 
     def push_history(self, entry: str) -> None:
         if entry and (not self.history or self.history[-1] != entry):

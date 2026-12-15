@@ -148,12 +148,12 @@ def navigate_to_tree_node(tui: InlineTUI, node_id: int) -> None:
         tui.last_tok_per_sec = None
         tui._reset_view_caches()
         if prefill is not None:
-            # Prompts saved by older sessions may still contain tabs.
-            tui._prompt.text = sanitize_prompt_text(prefill)
             sent = _sent_user_content(tui, target)
             if sent is not None:
-                tui._prompt.text = prompt_text_from_content(tui, sent)
-            tui._prompt.cursor = len(tui._prompt.text)
+                tui._prompt.set_text(prompt_text_from_content(tui, sent))
+            else:
+                # Prompts saved by older sessions may still contain tabs.
+                tui._prompt.set_text(sanitize_prompt_text(prefill))
             tui._completion_idx = 0
             tui._completions_dismissed = False
             tui._append_chat(
