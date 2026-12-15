@@ -9,7 +9,9 @@ from potagent.config import Config
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import ModelInfo
 from potagent.tui.app import InlineTUI
+from potagent.tui.overlay import PickerOverlay, run_overlay
 from potagent.ui.ansi import strip_ansi
+from potagent.ui.pickers import ModelPickerState, render_model_picker
 from test.providers.llamacpp.test_client import _mock_server
 from test.tui.helpers import keys_from_text
 
@@ -160,16 +162,17 @@ def _router_tui(url: str, client: LlamaClient) -> InlineTUI:
     )
 
 
-def test_background_redraw_repaints_open_picker_not_prompt() -> None:
-    from potagent.tui.pickers import run_picker_loop
-
+def test_background_redraw_draws_the_picker_over_the_chat_and_footer() -> None:
     with _mock_server("router") as (url, _state):
         tui = _router_tui(url, LlamaClient(url))
+        picker = ModelPickerState(tui.models, active_model="model-a")
         renders = [0]
 
-        def render_fn(_picker: object, **_kw: object) -> tuple[list[str], int, int]:
+        def render_fn(
+            state: ModelPickerState, **kw: object
+        ) -> tuple[list[str], int, int]:
             renders[0] += 1
-            return [f"PICKER-ROW {renders[0]}"], 0, 0
+            return render_model_picker(state, **kw)  # type: ignore[arg-type]
 
         calls = [0]
 
@@ -183,12 +186,46 @@ def test_background_redraw_repaints_open_picker_not_prompt() -> None:
             worker.start()
             worker.join(timeout=5.0)
             assert renders[0] == before + 1
-            assert "PICKER-ROW 2" in tui.out.getvalue()
+            frame = tui._last_frame_plain
+            picker_row = next(i for i, row in enumerate(frame) if "Select Model" in row)
+            assert picker_row < tui._chat_height
+            # The footer is still drawn under the picker.
+            assert any("model-a" in row for row in frame[tui._chat_height :])
             return ("tick", "")
 
-        assert run_picker_loop(tui, object(), render_fn, next_key) is False
-        assert tui._modal_draw is None
+        box = PickerOverlay(picker, render_fn)
+        assert run_overlay(tui, box, next_key) is False
+        assert tui._overlay is None
         assert renders[0] == 3
+
+
+def test_picker_overlay_keys_filter_page_and_pick() -> None:
+    models = [ModelInfo(id=f"model-{i:02d}") for i in range(30)]
+    picker = ModelPickerState(models)
+    tabs: list[str] = []
+    box = PickerOverlay(
+        picker, render_model_picker, max_visible=10, on_tab=lambda: tabs.append("tab")
+    )
+    lines, metas, cursor = box.render(80, 20, False)
+    assert len(lines) == len(metas) == 14
+    assert cursor == (1, 11)
+    assert "Esc cancel" in lines[-1]
+    assert metas[0].max_col == 0 and metas[3].max_col == 77
+
+    assert box.handle_key("page_down", "") is None
+    assert picker.selected_id() == "model-10"
+    for _ in range(5):
+        box.handle_key("page_down", "")
+    assert picker.selected_id() == "model-29"
+    box.scroll(-3)
+    assert picker.selected_id() == "model-26"
+    box.handle_key("tab", "")
+    assert tabs == ["tab"]
+    for ch in "model-07":
+        box.handle_key("char", ch)
+    assert picker.selected_id() == "model-07"
+    assert box.handle_key("enter", "") is True
+    assert box.handle_key("esc", "") is False
 
 
 def test_failed_model_load_restores_previous_model() -> None:

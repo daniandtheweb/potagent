@@ -7,7 +7,7 @@ under an open box, so output from background threads stays live.
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from potagent.ui.ansi import display_width
 from potagent.ui.panels import render_info_panel
@@ -170,3 +170,75 @@ class InfoPanel:
 
     def scroll(self, delta: int) -> None:
         self.offset = max(0, min(self.offset + delta, self._max_scroll))
+
+
+# The picker rows other than the matches: the top border, the filter, the
+# divider under it and the bottom border.
+PICKER_FRAME_ROWS = 4
+
+
+class PickerOverlay:
+    """
+    A filterable list over the chat, such as the /model picker. Enter
+    picks the selected row, Esc closes the box, typing filters the list,
+    and on_tab, when given, runs on Tab.
+    """
+
+    def __init__(
+        self,
+        picker: Any,
+        render_fn: Callable[..., tuple[list[str], int, int]],
+        *,
+        max_visible: int = 12,
+        on_tab: Callable[[], None] | None = None,
+    ) -> None:
+        self.picker = picker
+        self._render_fn = render_fn
+        self._max_visible = max_visible
+        self._on_tab = on_tab
+        # Known once the picker is drawn: how many matches a page shows
+        self._page = 1
+
+    def render(
+        self, width: int, height: int, use_color: bool
+    ) -> tuple[list[str], list[RowMeta], tuple[int, int] | None]:
+        visible = max(1, min(self._max_visible, height - PICKER_FRAME_ROWS))
+        lines, c_row, c_col = self._render_fn(
+            self.picker, width=width, max_visible=visible, use_color=use_color
+        )
+        self._page = visible
+        box_w = max((display_width(line) for line in lines), default=0)
+        # Text can be selected on the filter row and the matches, but not on
+        # the borders and the divider.
+        border = RowMeta(min_col=1, max_col=0)
+        body = RowMeta(min_col=2, max_col=box_w - 3)
+        frame_rows = {0, 2, len(lines) - 1}
+        metas = [border if i in frame_rows else body for i in range(len(lines))]
+        return lines, metas, (c_row, c_col)
+
+    def handle_key(self, kind: str, val: str) -> bool | None:
+        picker = self.picker
+        if kind == "esc":
+            return False
+        if kind == "enter":
+            return True
+        if kind == "up":
+            picker.move(-1)
+        elif kind == "down":
+            picker.move(1)
+        elif kind == "page_up":
+            picker.jump(-self._page)
+        elif kind == "page_down":
+            picker.jump(self._page)
+        elif kind == "tab" and self._on_tab is not None:
+            self._on_tab()
+        elif kind == "backspace" and picker.query:
+            picker.set_query(picker.query[:-1])
+        elif kind == "ctrl+u":
+            picker.set_query("")
+        elif kind in ("char", "paste"):
+            picker.set_query(picker.query + val.replace("\n", ""))
+        return None
+
+    def scroll(self, delta: int) -> None:
+        self.picker.jump(delta)

@@ -1,17 +1,18 @@
-"""Interactive modal pickers and asynchronous model switching."""
+"""Pickers over the chat and asynchronous model switching."""
 
 from __future__ import annotations
 
 import threading
 import time
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from potagent.providers.llamacpp.thinking import merge_thinking_defaults
 from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, ModelInfo, ThinkingCaps
 from potagent.sessions import list_sessions
 from potagent.tui.completions import available_effort_levels
+from potagent.tui.overlay import PickerOverlay, run_overlay
 from potagent.ui.ansi import DIM, GREEN, RED, YELLOW
 from potagent.ui.pickers import (
     ModelPickerState,
@@ -24,89 +25,6 @@ from potagent.ui.pickers import (
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
-
-
-def _apply_picker_key(
-    tui: InlineTUI,
-    picker: Any,
-    kind: str,
-    val: str,
-    rows: int,
-    on_tab: Callable[[], None] | None,
-) -> bool | None:
-    if kind in ("esc", "ctrl+c", "ctrl+d", "eof"):
-        return False
-    if kind == "enter":
-        return True
-    if kind == "page_up":
-        tui._scroll_lines(max(1, (rows - 5) // 2))
-    elif kind == "page_down":
-        tui._scroll_lines(-max(1, (rows - 5) // 2))
-    elif kind == "tab" and on_tab is not None:
-        on_tab()
-    elif kind == "up":
-        picker.move(-1)
-    elif kind == "down":
-        picker.move(1)
-    elif kind == "backspace":
-        if picker.query:
-            picker.set_query(picker.query[:-1])
-    elif kind == "ctrl+u":
-        picker.set_query("")
-    elif kind in ("char", "paste"):
-        picker.set_query(picker.query + val.replace("\n", ""))
-    return None
-
-
-def run_picker_loop(
-    tui: InlineTUI,
-    picker: Any,
-    render_fn: Callable[..., tuple[list[str], int, int]],
-    next_key: Callable[[], tuple[str, str]],
-    *,
-    max_cap: int = 12,
-    on_tab: Callable[[], None] | None = None,
-) -> bool:
-    """Drive a modal picker loop until Enter confirms or Esc/Ctrl+C cancels."""
-
-    def _draw() -> None:
-        with tui._render_lock:
-            cols, rows = tui._get_size()
-            max_vis = max(3, min(max_cap, rows - 8))
-            lines, c_row, c_col = render_fn(
-                picker,
-                width=cols,
-                max_visible=max_vis,
-                use_color=tui._use_color,
-            )
-            tui._render_frame(lines, c_row, c_col)
-
-    # While the picker is open, tui._draw_footer() (also called from the model
-    # loader thread) repaints the picker instead of the normal prompt frame.
-    prev_modal = tui._modal_draw
-    tui._modal_draw = _draw
-    try:
-        while True:
-            _draw()
-            kind, val = next_key()
-
-            if kind == "mouse":
-                tui._handle_mouse(val)
-                continue
-            if kind == "resize":
-                tui._selection = None
-                continue
-
-            with tui._render_lock:
-                tui._selection = None
-                tui._selecting = False
-                tui._hint_notice = None
-                _cols, rows = tui._get_size()
-                decision = _apply_picker_key(tui, picker, kind, val, rows, on_tab)
-            if decision is not None:
-                return decision
-    finally:
-        tui._modal_draw = prev_modal
 
 
 def open_model_picker(tui: InlineTUI, next_key: Callable[[], tuple[str, str]]) -> None:
@@ -126,7 +44,8 @@ def open_model_picker(tui: InlineTUI, next_key: Callable[[], tuple[str, str]]) -
         active_model=tui.active_model,
         server_label=tui.server.display_label,
     )
-    if run_picker_loop(tui, picker, render_model_picker, next_key, max_cap=10):
+    box = PickerOverlay(picker, render_model_picker, max_visible=10)
+    if run_overlay(tui, box, next_key):
         selected = picker.selected_id()
         if selected is not None:
             tui._switch_and_load_model(selected)
@@ -146,7 +65,7 @@ def open_tree_picker(tui: InlineTUI, next_key: Callable[[], tuple[str, str]]) ->
         return
 
     picker = TreePickerState(rows_list)
-    if run_picker_loop(tui, picker, render_tree_picker, next_key):
+    if run_overlay(tui, PickerOverlay(picker, render_tree_picker), next_key):
         selected = picker.selected_id()
         if selected is not None:
             tui._navigate_to_tree_node(selected)
@@ -194,9 +113,8 @@ def open_session_picker(
         )
         picker.set_sessions(refreshed, all_workspaces=all_ws)
 
-    if run_picker_loop(
-        tui, picker, render_session_picker, next_key, on_tab=_toggle_scope
-    ):
+    box = PickerOverlay(picker, render_session_picker, on_tab=_toggle_scope)
+    if run_overlay(tui, box, next_key):
         selected = picker.selected_session()
         if selected is not None:
             tui._resume_session_path(selected.path)

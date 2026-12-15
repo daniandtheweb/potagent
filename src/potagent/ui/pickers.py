@@ -54,6 +54,11 @@ class _PickerStateBase:
             return
         self.selected_idx = (self.selected_idx + delta) % len(matches)
 
+    def jump(self, delta: int) -> None:
+        """Move the selection by delta, stopping at the first and last match."""
+        last = max(0, len(self.filtered()) - 1)
+        self.selected_idx = max(0, min(self.selected_idx + delta, last))
+
     def _selected_match(self) -> Any | None:
         matches = self.filtered()
         if not matches:
@@ -229,7 +234,9 @@ def _render_picker_box(
 
     top = box_top(f"{title_c}{title}{rst}", box_w, use_color=use_color)
     divider = f"{border_c}├{'─' * (box_w - 2)}┤{rst}"
-    bottom = box_bottom(box_w, use_color=use_color)
+    # The keys go in the bottom border, cut short on a narrow box.
+    hint = truncate_display(hint_text, box_w - 4)
+    bottom = box_bottom(box_w, hint=hint, use_color=use_color)
 
     filter_prefix = "Filter: "
     q_vis = truncate_display(query, max(1, inner_w - len(filter_prefix) - 1))
@@ -257,8 +264,6 @@ def _render_picker_box(
             )
 
     lines.append(bottom)
-    hint = truncate_display(hint_text, box_w - 1)
-    lines.append(f"{dim_c}{hint}{rst}")
     cursor_col = min(box_w - 2, 3 + len(filter_prefix) + display_width(q_vis))
     return lines, 1, cursor_col
 
@@ -314,7 +319,7 @@ def render_model_picker(
         matches=state.filtered(),
         selected_idx=state.selected_idx,
         empty_label="(no matching models)",
-        hint_text=" ↑/↓ navigate • type to filter • Enter select & load • Esc cancel",
+        hint_text=" ↑/↓ navigate • type to filter • Enter select & load • Esc cancel ",
         format_row=_fmt,
         width=width,
         max_visible=max_visible,
@@ -398,7 +403,7 @@ def render_tree_picker(
         empty_label="(no matching nodes)",
         hint_text=(
             " ↑/↓ navigate • type to filter • Enter jump (user=edit prompt) • "
-            "Esc cancel"
+            "Esc cancel "
         ),
         format_row=_fmt,
         width=width,
@@ -467,7 +472,7 @@ def render_session_picker(
         empty_label="(no saved sessions)",
         hint_text=(
             " ↑/↓ navigate • type to filter • Tab all/workspace • "
-            "Enter resume • Esc cancel"
+            "Enter resume • Esc cancel "
         ),
         format_row=_fmt,
         width=width,

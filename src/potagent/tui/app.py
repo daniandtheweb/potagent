@@ -169,9 +169,6 @@ class InlineTUI:
         self._loading_model: str | None = None
         # Last model known to be usable; restored when a /model load fails.
         self._ready_model: str | None = active_model
-        # Set while a modal picker owns the bottom of the screen, so redraws
-        # requested by background threads repaint the picker, not the prompt.
-        self._modal_draw: Callable[[], None] | None = None
         # The box drawn over the chat while one is open, and where the last
         # frame drew it, as (top, left, height, width)
         self._overlay: OverlayBox | None = None
@@ -409,10 +406,6 @@ class InlineTUI:
         tui_view.render_frame(self, bottom_lines, c_row, c_col)
 
     def _draw_footer(self) -> None:
-        modal_draw = self._modal_draw
-        if modal_draw is not None:
-            modal_draw()
-            return
         tui_view.draw_footer(self)
 
     def _finalize_stream_code_blocks(

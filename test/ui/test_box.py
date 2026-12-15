@@ -32,3 +32,11 @@ def test_box_top_never_fills_below_zero() -> None:
 def test_box_bottom() -> None:
     assert box_bottom(6, use_color=False) == "╰────╯"
     assert box_bottom(6, pad_left=1, use_color=True) == f" {GRAY}╰────╯{RESET}"
+
+
+def test_box_bottom_shows_a_hint_only_when_it_fits() -> None:
+    assert box_bottom(12, hint=" Esc ", use_color=False) == "╰─ Esc ────╯"
+    styled = box_bottom(12, hint=" Esc ", use_color=True)
+    assert styled == f"{GRAY}╰─{RESET}{DIM} Esc {RESET}{GRAY}────╯{RESET}"
+    assert display_width(styled) == 12
+    assert box_bottom(8, hint=" Esc close ", use_color=False) == "╰──────╯"
