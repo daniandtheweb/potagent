@@ -173,6 +173,38 @@ def test_double_ctrl_c_to_exit() -> None:
         assert tui._prompt.text == ""
 
 
+def test_ctrl_c_notice_goes_away_after_the_window() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        times = iter([1.0, 2.0, 3.0, 3.5])
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+            clock_fn=lambda: next(times),
+        )
+
+        def press(kind: str) -> bool:
+            return tui._process_key(kind, "", lambda: ("eof", ""), poll_stdin=False)
+
+        assert press("ctrl+c")
+        assert tui._hint_notice == "Press Ctrl+C again to exit"
+        # A tick inside the window keeps the notice...
+        assert press("tick")
+        assert tui._hint_notice == "Press Ctrl+C again to exit"
+        # ...and one after it takes the notice away and ends the window.
+        assert press("tick")
+        assert tui._hint_notice is None
+        assert press("ctrl+c")
+        assert tui._hint_notice == "Press Ctrl+C again to exit"
+
+
 def test_assistant_markdown_table_renders_within_width() -> None:
     table_md = "\n".join(
         [

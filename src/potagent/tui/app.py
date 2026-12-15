@@ -58,7 +58,8 @@ from potagent.ui.prompt import (
 )
 from potagent.ui.selection import RowMeta, Selection
 
-CTRL_C_EXIT_WINDOW = 1.5
+CTRL_C_EXIT_WINDOW = 0.8
+CTRL_C_NOTICE = "Press Ctrl+C again to exit"
 
 
 def _resolve_initial_caps(
@@ -520,8 +521,26 @@ class InlineTUI:
         ):
             return True
         self._last_ctrl_c_time = now
-        self._hint_notice = "Press Ctrl+C again to exit"
+        self._hint_notice = CTRL_C_NOTICE
+        # The key reader waits for input, so it is woken once the window
+        # has passed, to take the notice away.
+        timer = threading.Timer(CTRL_C_EXIT_WINDOW + 0.05, self._wake_key_reader)
+        timer.daemon = True
+        timer.start()
         return False
+
+    def _wake_key_reader(self) -> None:
+        self._wake_flag[0] = True
+
+    def _expire_ctrl_c_notice(self) -> None:
+        """Take the Ctrl+C notice away once its window has passed."""
+        if self._last_ctrl_c_time <= 0.0:
+            return
+        if self._clock_fn() - self._last_ctrl_c_time <= CTRL_C_EXIT_WINDOW:
+            return
+        self._last_ctrl_c_time = 0.0
+        if self._hint_notice == CTRL_C_NOTICE:
+            self._hint_notice = None
 
     def _handle_nav_key(self, kind: str) -> bool:
         if kind == "page_up":
@@ -673,6 +692,7 @@ class InlineTUI:
         poll_stdin: bool,
     ) -> bool:
         if kind == "tick":
+            self._expire_ctrl_c_notice()
             tui_mouse.autoscroll_selection(self)
             return True
         if kind == "mouse":
