@@ -86,7 +86,7 @@ On first run, Potagent creates a starter `config.toml` (with a refreshed `.bak` 
 - **Workspace overrides:** optional `<workspace>/.potagent.toml`, plus `<workspace>/AGENTS.md` (or `CLAUDE.md` as a fallback) loaded as project instructions.
 - **System prompt:** the built-in instructions, dynamic tool-usage rules from the active tools, an optional config-level `AGENTS.md` (user instructions), and an optional workspace `AGENTS.md`/`CLAUDE.md` (project instructions) — each section omitted when empty.
 - **Environment variables:** `POTAGENT_URL` (or `LLAMA_SERVER_URL`), `POTAGENT_MODEL`, `POTAGENT_API_KEY`, `POTAGENT_SYSTEM_PROMPT`, `POTAGENT_AUTO_COMPACT`, `POTAGENT_COMPACT_THRESHOLD`, `POTAGENT_THINKING`, `POTAGENT_THINKING_EFFORT`, `POTAGENT_PRESERVE_THINKING`, `POTAGENT_WEB`, `POTAGENT_READ_ONLY`, `POTAGENT_CHECKPOINT_INTERVAL`, `POTAGENT_HOME`.
-- **Resuming:** on exit, Potagent prints `pota --resume <session-uuid>`. Use `/tree` to browse branches, rewind, or fork.
+- **Resuming:** on exit, Potagent prints `potagent --resume <session-uuid>`. Use `/tree` to browse branches, rewind, or fork.
 
 ## Roadmap
 

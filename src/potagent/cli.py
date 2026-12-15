@@ -298,7 +298,7 @@ def _run_tui_command(
         print(f"Error: {exc}", file=sys.stderr)
         return 1
     if tui.saved_session_id:
-        print(f"\nResume this session with:\npota --resume {tui.saved_session_id}")
+        print(f"\nResume this session with:\npotagent --resume {tui.saved_session_id}")
     return 0
 
 

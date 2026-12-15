@@ -137,7 +137,7 @@ def test_cli_autosave_continue_resume_and_exit_hint(
         assert main(["--url", url, "-d", str(ws), "-m", "model-a"]) == 0
         exit_out = capsys.readouterr().out
         assert "Resume this session with:" in exit_out
-        assert "pota --resume " in exit_out
+        assert "potagent --resume " in exit_out
 
 
 def test_main_resume_validation_errors(
