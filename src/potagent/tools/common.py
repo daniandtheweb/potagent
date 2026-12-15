@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import re
-from pathlib import Path
 from typing import Any
 
 MAX_LINE_CHARS = 2_000
@@ -43,16 +42,6 @@ def positive_int_arg(args: dict[str, Any], name: str) -> int | None:
     if value < 1:
         raise ValueError(f"{name} must be a positive integer, got {value}")
     return value
-
-
-def resolve_in_workspace(workspace_root: Path, raw_path: str) -> Path:
-    """Resolve raw_path within workspace_root, rejecting paths that escape."""
-    resolved = (workspace_root / raw_path).resolve()
-    try:
-        resolved.relative_to(workspace_root)
-    except ValueError as exc:
-        raise ValueError(f"Path escapes workspace: {raw_path}") from exc
-    return resolved
 
 
 def clip_line(line: str, limit: int = MAX_LINE_CHARS) -> str:

@@ -1,8 +1,6 @@
-"""Tests for shared workspace sandbox, truncation, and glob helpers."""
+"""Tests for shared truncation and glob helpers."""
 
 from __future__ import annotations
-
-from pathlib import Path
 
 import pytest
 
@@ -10,18 +8,8 @@ from potagent.tools.common import (
     clip_line,
     expand_braces,
     matches_glob,
-    resolve_in_workspace,
     truncate_tail,
 )
-
-
-def test_resolve_in_workspace(tmp_path: Path) -> None:
-    root = tmp_path.resolve()
-    inside = resolve_in_workspace(root, "sub/file.txt")
-    assert inside == root / "sub" / "file.txt"
-
-    with pytest.raises(ValueError, match="escapes workspace"):
-        resolve_in_workspace(root, "../outside.txt")
 
 
 def test_clip_and_truncate_tail() -> None:
