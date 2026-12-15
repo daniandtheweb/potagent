@@ -22,7 +22,7 @@ from potagent.tui.commands import (
     thinking_usage_text,
 )
 from test.providers.llamacpp.test_client import _mock_server
-from test.tui.helpers import keys_from_text
+from test.tui.helpers import keys_from_text, record_panels
 
 
 def test_inline_tui_single_mode_model_notice() -> None:
@@ -113,10 +113,12 @@ def test_tui_agent_loop_and_tools_command(tmp_path: object) -> None:
             size_fn=lambda: (80, 26),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
         output = out.getvalue()
-        assert "Agent tools (enabled" in output
+        assert shown[0][0] == "Agent tools (enabled)"
+        assert "• read_file [read]:" in shown[0][1]
         assert "Agent tools disabled" in output
         assert "Agent tools enabled." in output
         assert "read_file" in output
@@ -204,12 +206,14 @@ def test_tui_collapse_defaults_and_thinking_config_commands(
             size_fn=lambda: (120, 32),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
         output = out.getvalue()
         assert "Thinking effort set to high." in output
         assert "Preserve thinking enabled." in output
-        assert str(cfg_dir) in output
+        assert shown[0][0] == "Config"
+        assert str(cfg_dir) in shown[0][1]
         frame = tui._last_frame_plain
         assert any("Thinking..." in ln for ln in frame)
         assert all("internal thought" not in ln for ln in frame)
@@ -531,17 +535,23 @@ def test_tui_readonly_command_blocks_writes_and_updates_views(
             size_fn=lambda: (100, 30),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
         output = out.getvalue()
         assert "Read-only mode enabled" in output
-        assert "read_only=on" in output
-        assert "Agent tools (enabled, read-only" in output
+        assert [title for title, _body in shown] == [
+            "Config",
+            "Agent tools (enabled, read-only)",
+            "Agent tools (enabled)",
+        ]
+        assert "read_only=on" in shown[0][1]
         assert "Usage: /readonly [on|off]" in output
         assert "Read-only mode disabled" in output
-        assert "read_file [read]:" in output
-        assert "write_file [write]:" in output
-        assert "run_shell [exec]:" in output
+        tools_body = shown[2][1]
+        assert "read_file [read]:" in tools_body
+        assert "write_file [write]:" in tools_body
+        assert "run_shell [exec]:" in tools_body
         assert not (ws / "blocked.txt").exists()
         assert "disabled in read-only mode" in tui.messages[2]["content"]
         assert "write_file" not in seen_tools_in_requests[0]
@@ -588,9 +598,10 @@ def test_tui_config_command_displays_claude_md_fallback(tmp_path: Path) -> None:
             size_fn=lambda: (100, 30),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
-        chat = "\n".join(e.text for e in tui._chat_entries)
+        chat = shown[0][1]
         assert f"project instr: {ws / 'CLAUDE.md'}" in chat
         assert str(ws / "AGENTS.md") not in chat
         assert "user instr:    (none)" in chat
@@ -633,10 +644,13 @@ def test_tui_context_full_tracks_tools_readonly_and_tools_off(tmp_path: Path) ->
             size_fn=lambda: (120, 40),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
-        ctx_panels = [e.text for e in tui._chat_entries if e.kind == "context"]
+        assert all(title.startswith("Full Context (") for title, _body in shown)
+        ctx_panels = [body for _title, body in shown]
         assert len(ctx_panels) == 3
+        assert not any(e.kind == "context" for e in tui._chat_entries)
 
         default_panel, ro_panel, off_panel = ctx_panels
         assert "── Tools (10," in default_panel
@@ -653,3 +667,55 @@ def test_tui_context_full_tracks_tools_readonly_and_tools_off(tmp_path: Path) ->
 
         assert "── Tools (" not in off_panel
         assert "tool defs" not in off_panel
+
+
+def test_info_commands_open_a_panel_over_the_chat() -> None:
+    from potagent.tools.spec import TodoItem
+
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        titles = [
+            ("/config", "Config"),
+            ("/props", "Model properties"),
+            ("/tools", "Agent tools (enabled)"),
+            ("/todo", "Todo (0/1 done)"),
+            ("/thinking", "Thinking"),
+            ("/context", "Context ("),
+        ]
+        queue: list[tuple[str, str]] = []
+        for cmd, _title in titles:
+            queue.extend([*keys_from_text(cmd), ("enter", ""), ("esc", "")])
+        queue.append(("ctrl+d", ""))
+        frames: list[list[str]] = []
+
+        def next_key() -> tuple[str, str]:
+            key = queue.pop(0) if queue else ("eof", "")
+            if key[0] == "esc":
+                # The panel is open: Esc is the key that closes it.
+                assert tui._overlay is not None
+                frames.append(list(tui._last_frame_plain))
+            return key
+
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            key_reader=next_key,
+            size_fn=lambda: (100, 30),
+            clipboard_fn=lambda _t: None,
+        )
+        tui._todos.append(TodoItem("write the tests", "in_progress"))
+        tui.run()
+
+        assert len(frames) == len(titles)
+        for frame, (_cmd, title) in zip(frames, titles, strict=True):
+            assert any(f"╭─ {title}" in row for row in frame), title
+        assert tui._overlay is None
+        chat = "\n".join(entry.text for entry in tui._chat_entries)
+        assert "Config directory" not in chat
+        assert "write the tests" not in chat
+        assert not any(entry.kind == "context" for entry in tui._chat_entries)

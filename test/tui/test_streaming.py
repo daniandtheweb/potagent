@@ -20,7 +20,7 @@ from potagent.tui.view import expand_chat_lines
 from potagent.ui.ansi import display_width, format_elapsed, strip_ansi
 from potagent.ui.panels import render_code_block
 from test.providers.llamacpp.test_client import _mock_server
-from test.tui.helpers import keys_from_text
+from test.tui.helpers import keys_from_text, record_panels
 
 
 def test_live_tg_updates_during_streaming() -> None:
@@ -582,14 +582,17 @@ def test_tui_compact_shows_context_panel_and_context_command(
             size_fn=lambda: (100, 32),
             clipboard_fn=lambda _t: None,
         )
+        shown = record_panels(tui)
         tui.run()
 
-        output = out.getvalue()
-        assert "▾ ◇ Context (" in output
-        assert "▾ ◇ Compacted Summary" in output
-        assert "▾ ◇ Full Context (" in output
-        assert "▾ ◇ Context Message #1" in output
-        assert "out of range" in output
+        titles = [title for title, _body in shown]
+        assert titles[0].startswith("Context (")
+        assert titles[1] == "Compacted Summary"
+        assert "Keep auth safe" in shown[1][1]
+        assert titles[2].startswith("Full Context (")
+        assert titles[3] == "Context Message #1"
+        assert len(shown) == 4
+        assert "out of range" in out.getvalue()
 
 
 def test_tui_auto_compact_adds_expandable_context_panel(tmp_path: Path) -> None:

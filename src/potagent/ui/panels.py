@@ -439,7 +439,8 @@ def render_tool_block(
 
 
 @functools.lru_cache(maxsize=_WRAPPED_BODIES)
-def _wrap_context_body(body: str, inner_w: int, use_color: bool) -> tuple[str, ...]:
+def style_context_lines(body: str, *, use_color: bool) -> list[str]:
+    """The lines of a /context view, with section headings and tips coloured."""
     styled_body: list[str] = []
     for ln in body.splitlines() if body else ["(empty)"]:
         if not use_color or not ln:
@@ -452,6 +453,11 @@ def _wrap_context_body(body: str, inner_w: int, use_color: bool) -> tuple[str, .
             styled_body.append(f"{DIM}{ln}{RESET}")
         else:
             styled_body.append(ln)
+    return styled_body
+
+
+def _wrap_context_body(body: str, inner_w: int, use_color: bool) -> tuple[str, ...]:
+    styled_body = style_context_lines(body, use_color=use_color)
     return tuple(wrap_ansi_lines(styled_body, inner_w))
 
 

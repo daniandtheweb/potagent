@@ -47,6 +47,17 @@ class OverlayBox(Protocol):
         ...
 
 
+def _box_width(cols: int) -> int:
+    """The most columns a box may take on a screen cols wide."""
+    return max(1, min(cols - 2 * BOX_MARGIN_COLS, MAX_BOX_WIDTH))
+
+
+def panel_text_width(cols: int) -> int:
+    """The widest line an info panel shows without wrapping it."""
+    # The borders and the space inside each take four columns.
+    return max(1, _box_width(cols) - 4)
+
+
 def overlay_frame(tui: InlineTUI, cols: int, chat_height: int) -> Overlay | None:
     """
     The open box, sized and placed over the chat, or None when no box is
@@ -57,7 +68,7 @@ def overlay_frame(tui: InlineTUI, cols: int, chat_height: int) -> Overlay | None
     tui._overlay_rect = None
     if box is None or chat_height <= 0:
         return None
-    width = max(1, min(cols - 2 * BOX_MARGIN_COLS, MAX_BOX_WIDTH))
+    width = _box_width(cols)
     height = max(1, chat_height - 2 * BOX_MARGIN_ROWS)
     lines, metas, cursor = box.render(width, height, tui._use_color)
     box_w = max((display_width(line) for line in lines), default=0)

@@ -18,8 +18,8 @@ from potagent.tui.completions import (
     parse_index,
     resolve_model_arg,
 )
+from potagent.tui.overlay import panel_text_width
 from potagent.ui.ansi import (
-    CHAT_LEFT_PAD,
     CYAN,
     DIM,
     GREEN,
@@ -27,6 +27,7 @@ from potagent.ui.ansi import (
     YELLOW,
     truncate_display,
 )
+from potagent.ui.panels import style_context_lines
 
 if TYPE_CHECKING:
     from potagent.tui.app import InlineTUI
@@ -101,7 +102,13 @@ def thinking_caps_lines(caps: ThinkingCaps) -> list[str]:
     return lines
 
 
-def _cmd_context(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
+def _show_context(tui: InlineTUI, title: str, body: str, next_key: KeyReader) -> None:
+    """Show a /context view in a panel, coloured like the context boxes in the chat."""
+    styled = "\n".join(style_context_lines(body, use_color=tui._use_color))
+    tui._show_panel(title, styled, next_key)
+
+
+def _cmd_context(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     arg_clean = arg.strip()
     implicit_sys = tui._implicit_system_prompt()
     if not arg_clean or arg_clean.lower() == "full":
@@ -117,20 +124,12 @@ def _cmd_context(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
             implicit_system_prompt=implicit_sys,
             tool_schemas=tui._active_tool_schemas(),
         )
-        tui._append_context(
-            title=f"{title_pfx} ({len(tui.messages)} msgs)",
-            body=body,
-            collapsed=False,
-        )
-        tui._append_chat("")
+        _show_context(tui, f"{title_pfx} ({len(tui.messages)} msgs)", body, next_key)
         return
     if arg_clean.lower() == "summary":
         summary = extract_compaction_summary(tui.messages)
         if summary:
-            tui._append_context(
-                title="Compacted Summary", body=summary, collapsed=False
-            )
-            tui._append_chat("")
+            _show_context(tui, "Compacted Summary", summary, next_key)
         else:
             tui._append_chat(
                 tui._c(DIM, "No compaction summary in current context."), ""
@@ -147,8 +146,7 @@ def _cmd_context(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         except IndexError as exc:
             tui._append_chat(tui._c(YELLOW, str(exc)), "")
             return
-        tui._append_context(title=f"Context Message #{idx}", body=body, collapsed=False)
-        tui._append_chat("")
+        _show_context(tui, f"Context Message #{idx}", body, next_key)
         return
     tui._append_chat(tui._c(YELLOW, "Usage: /context [summary|full|#]"), "")
 
@@ -162,7 +160,9 @@ def _require_thinking_supported(tui: InlineTUI, caps: ThinkingCaps) -> bool:
     return True
 
 
-def _show_thinking_status(tui: InlineTUI, caps: ThinkingCaps) -> None:
+def _show_thinking_status(
+    tui: InlineTUI, caps: ThinkingCaps, next_key: KeyReader
+) -> None:
     t_state = format_bool_opt(tui.config.thinking_enabled, caps.default_enabled)
     if tui.config.thinking_effort:
         eff = tui.config.thinking_effort
@@ -178,8 +178,7 @@ def _show_thinking_status(tui: InlineTUI, caps: ThinkingCaps) -> None:
     ]
     if caps.supports_thinking is not False:
         out_lines.append(tui._c(DIM, thinking_usage_text(caps)))
-    out_lines.append("")
-    tui._append_chat(*out_lines)
+    tui._show_panel("Thinking", "\n".join(out_lines), next_key)
 
 
 def _set_thinking_preserve(tui: InlineTUI, caps: ThinkingCaps, val: str) -> bool:
@@ -254,10 +253,10 @@ def _set_thinking_effort(
     return False
 
 
-def _cmd_thinking(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
+def _cmd_thinking(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     caps = tui.thinking_caps
     if not arg:
-        _show_thinking_status(tui, caps)
+        _show_thinking_status(tui, caps, next_key)
         return
 
     toks = arg.lower().split()
@@ -304,7 +303,7 @@ def _cmd_help(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
     )
 
 
-def _cmd_todo(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
+def _cmd_todo(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if arg.lower() == "clear":
         with tui._render_lock:
             tui._todos.clear()
@@ -317,11 +316,11 @@ def _cmd_todo(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         tui._append_chat(tui._c(DIM, "No active todo items."), "")
         return
     done_n = sum(1 for t in todos_snap if t.status == "done")
-    lines = [f"Todo ({done_n}/{len(todos_snap)} done):"]
-    for idx, t in enumerate(todos_snap, start=1):
-        lines.append(f"  {idx}. [{t.status}] {t.content}")
-    lines.append("")
-    tui._append_chat(*lines)
+    lines = [
+        f"{idx}. [{t.status}] {t.content}" for idx, t in enumerate(todos_snap, start=1)
+    ]
+    title = f"Todo ({done_n}/{len(todos_snap)} done)"
+    tui._show_panel(title, "\n".join(lines), next_key)
 
 
 def _cmd_resume(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
@@ -366,7 +365,7 @@ def _cmd_tree(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     tui._navigate_to_tree_node(node_id)
 
 
-def _cmd_config(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
+def _cmd_config(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
     paths = resolve_paths(workspace=tui.config.workspace)
     t_state = format_bool_opt(tui.config.thinking_enabled)
     user_agents = tui.config.agents_file or paths.agents_file
@@ -397,12 +396,11 @@ def _cmd_config(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
         f"UI defaults: collapse_thinking={tui.config.collapse_thinking} • "
         f"collapse_tools={tui.config.collapse_tools} • "
         f"show_turn_stats={tui.config.show_turn_stats}",
-        "",
     ]
-    tui._append_chat(*cfg_lines)
+    tui._show_panel("Config", "\n".join(cfg_lines), next_key)
 
 
-def _cmd_tools(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
+def _cmd_tools(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     sub = arg.lower()
     if sub in ("on", "enable", "true"):
         tui._tools_enabled = True
@@ -419,15 +417,17 @@ def _cmd_tools(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         status = "enabled, read-only"
     else:
         status = "enabled"
-    lines = [f"Agent tools ({status}, workspace: {tui.config.workspace}):"]
+    lines = [f"Workspace: {tui.config.workspace}"]
+    text_w = panel_text_width(cols)
     for spec in tui._tools.list_tools():
         short_desc = spec.description.split(". ", 1)[0].rstrip(".")
-        max_desc = max(20, cols - CHAT_LEFT_PAD - len(spec.name) - len(spec.risk) - 9)
+        # One row per tool: "• name [risk]: " takes seven cells besides the
+        # name and the risk.
+        max_desc = max(20, text_w - len(spec.name) - len(spec.risk) - 7)
         lines.append(
-            f"  • {spec.name} [{spec.risk}]: {truncate_display(short_desc, max_desc)}"
+            f"• {spec.name} [{spec.risk}]: {truncate_display(short_desc, max_desc)}"
         )
-    lines.append("")
-    tui._append_chat(*lines)
+    tui._show_panel(f"Agent tools ({status})", "\n".join(lines), next_key)
 
 
 def _cmd_readonly(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
@@ -456,7 +456,7 @@ def _cmd_readonly(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         )
 
 
-def _cmd_props(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
+def _cmd_props(tui: InlineTUI, _arg: str, next_key: KeyReader) -> None:
     if tui.server.mode == "router" and not tui.active_model:
         tui._append_chat(
             tui._c(DIM, "No model selected. Use /model to pick one first."), ""
@@ -488,8 +488,7 @@ def _cmd_props(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
         lines.append(f"  vision: {'yes' if tui.vision else 'no'}")
     for cap_ln in thinking_caps_lines(tui.thinking_caps):
         lines.append(f"  {cap_ln.strip()}")
-    lines.append("")
-    tui._append_chat(*lines)
+    tui._show_panel("Model properties", "\n".join(lines), next_key)
 
 
 def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
