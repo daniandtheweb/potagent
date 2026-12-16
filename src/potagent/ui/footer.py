@@ -28,6 +28,7 @@ from potagent.ui.ansi import (
 )
 from potagent.ui.box import box_bottom, box_top
 from potagent.ui.prompt import PROMPT_TAB_WIDTH, PromptBuffer, split_image_chips
+from potagent.ui.selection import RowMeta
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +54,54 @@ class StatusBar:
     compact_threshold: float = 0.80
 
 
+def _render_collapsed_todo_row(
+    todos: Sequence[TodoItem],
+    *,
+    box_w: int,
+    done_n: int,
+    spinner_char: str,
+    active: bool,
+    use_color: bool,
+) -> str:
+    """Render the collapsed single-line compact todo bar."""
+    border_c = GRAY if use_color else ""
+    title_c = f"{CYAN}{BOLD}" if use_color else ""
+    dim_c = DIM if use_color else ""
+    rst = RESET if use_color else ""
+
+    chev_styled = f"{border_c}▸{rst}" if use_color else "▸"
+    header_fit = truncate_display(
+        f"Tasks ({done_n}/{len(todos)} done)", max(1, box_w - 3)
+    )
+    prefix_plain = f" ▸ {header_fit}"
+    prefix_styled = f" {chev_styled} {title_c}{header_fit}{rst}"
+
+    summary_item = next(
+        (t for t in todos if t.status == "in_progress"),
+        next((t for t in todos if t.status == "pending"), None),
+    )
+    if summary_item is None:
+        return prefix_styled
+
+    if summary_item.status == "in_progress":
+        glyph = spinner_char if active else "▸"
+        icon = f"{CYAN}{glyph}{rst}" if use_color else glyph
+        body_style = BOLD
+    else:
+        glyph = "○"
+        icon = f"{dim_c}○{rst}" if use_color else "○"
+        body_style = dim_c
+
+    avail = box_w - display_width(prefix_plain) - 4 - display_width(glyph)
+    if avail < 4:
+        return prefix_styled
+
+    txt = truncate_display(" ".join(summary_item.content.split()), avail)
+    body = f"{body_style}{txt}{rst}" if use_color else txt
+    sep = f"{dim_c}·{rst}" if use_color else "·"
+    return f"{prefix_styled} {sep} {icon} {body}"
+
+
 def render_todo_list(
     todos: Sequence[TodoItem],
     *,
@@ -61,15 +110,29 @@ def render_todo_list(
     spinner_char: str = "⠋",
     active: bool = False,
     use_color: bool = True,
-) -> list[str]:
-    """The task checklist at the top of the footer, in a box."""
+    collapsed: bool = False,
+) -> tuple[list[str], list[RowMeta]]:
+    """The task checklist at the top of the footer, in a box or compact bar."""
     if not todos:
-        return []
+        return [], []
 
     box_w = max(20, width)
     inner_w = box_w - 4
     total = len(todos)
     done_n = sum(1 for t in todos if t.status == "done")
+    toggle_meta = RowMeta(todo_toggle_span=(0, box_w - 1))
+
+    if collapsed:
+        row = _render_collapsed_todo_row(
+            todos,
+            box_w=box_w,
+            done_n=done_n,
+            spinner_char=spinner_char,
+            active=active,
+            use_color=use_color,
+        )
+        return [row], [toggle_meta]
+
     cap = max(1, max_visible)
 
     if total > cap:
@@ -83,18 +146,23 @@ def render_todo_list(
         half = cap // 2
         start = max(0, min(anchor - half, total - cap))
         end = start + cap
-        title = f" Tasks ({done_n}/{total} done · {cap}/{total} shown) "
+        title_inner = f"Tasks ({done_n}/{total} done · {cap}/{total} shown)"
     else:
         start, end = 0, total
-        title = f" Tasks ({done_n}/{total} done) "
+        title_inner = f"Tasks ({done_n}/{total} done)"
 
     border_c = GRAY if use_color else ""
     title_c = f"{CYAN}{BOLD}" if use_color else ""
     dim_c = DIM if use_color else ""
     rst = RESET if use_color else ""
 
-    title_vis = truncate_display(title, max(6, box_w - 4), suffix=" ")
-    top = box_top(f"{title_c}{title_vis}{rst}", box_w, use_color=use_color)
+    title_vis = truncate_display(title_inner, max(4, box_w - 7))
+    chev_styled = f"{border_c}▾{rst}" if use_color else "▾"
+    top = box_top(
+        f" {chev_styled} {title_c}{title_vis}{rst} ",
+        box_w,
+        use_color=use_color,
+    )
     bottom = box_bottom(box_w, use_color=use_color)
 
     lines = [top]
@@ -124,7 +192,8 @@ def render_todo_list(
         )
 
     lines.append(bottom)
-    return lines
+    metas = [toggle_meta, *(RowMeta() for _ in range(len(lines) - 1))]
+    return lines, metas
 
 
 def render_command_menu(

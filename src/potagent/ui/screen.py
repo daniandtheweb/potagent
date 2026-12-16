@@ -52,6 +52,7 @@ def _shift_meta(meta: RowMeta, left: int) -> RowMeta:
         max_col=None if meta.max_col is None else meta.max_col + left,
         copy_span=shift(meta.copy_span),
         tool_toggle_span=shift(meta.tool_toggle_span),
+        todo_toggle_span=shift(meta.todo_toggle_span),
     )
 
 
@@ -84,6 +85,7 @@ def render_full_screen(
     scroll_offset: int = 0,
     selection: Selection | None = None,
     chat_meta: list[RowMeta] | None = None,
+    bottom_meta: list[RowMeta] | None = None,
     overlay: Overlay | None = None,
 ) -> tuple[str, int, list[str], list[RowMeta]]:
     """
@@ -95,12 +97,17 @@ def render_full_screen(
     source_meta = (
         chat_meta if chat_meta is not None else [RowMeta() for _ in chat_lines]
     )
+    source_bottom_meta = (
+        bottom_meta if bottom_meta is not None else [RowMeta() for _ in bottom_lines]
+    )
 
     if len(bottom_lines) > safe_rows:
         visible_bottom = bottom_lines[-safe_rows:]
+        visible_bottom_meta = source_bottom_meta[-safe_rows:]
         c_row_offset = max(0, bottom_cursor_row - (len(bottom_lines) - safe_rows))
     else:
         visible_bottom = bottom_lines
+        visible_bottom_meta = source_bottom_meta
         c_row_offset = bottom_cursor_row
 
     chat_height = max(0, safe_rows - len(visible_bottom))
@@ -122,7 +129,7 @@ def render_full_screen(
         visible_meta = source_meta[start:end]
 
     frame_rows = visible_chat + visible_bottom
-    frame_meta = visible_meta + [RowMeta() for _ in visible_bottom]
+    frame_meta = visible_meta + visible_bottom_meta
     if overlay is not None:
         _draw_overlay(frame_rows, frame_meta, overlay, chat_height, safe_cols)
     plain_rows = [strip_ansi(r) for r in frame_rows]

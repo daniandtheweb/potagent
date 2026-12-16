@@ -218,6 +218,7 @@ class InlineTUI:
         # Scanned once here and again on /reload
         self._skills: SkillScan = self._scan_skills()
         self._todos: list[TodoItem] = []
+        self._todos_collapsed = False
         self._streaming_tool_calls: list[tuple[str, str]] = []
         self._toggled_stream_tools: set[str] = set()
         self._active_activity: str | None = None
@@ -409,8 +410,17 @@ class InlineTUI:
         c_row: int,
         c_col: int,
         menu_lines: Sequence[str] = (),
+        *,
+        bottom_meta: Sequence[RowMeta] | None = None,
     ) -> None:
-        tui_view.render_frame(self, bottom_lines, c_row, c_col, menu_lines)
+        tui_view.render_frame(
+            self,
+            bottom_lines,
+            c_row,
+            c_col,
+            menu_lines,
+            bottom_meta=bottom_meta,
+        )
 
     def _draw_footer(self) -> None:
         tui_view.draw_footer(self)

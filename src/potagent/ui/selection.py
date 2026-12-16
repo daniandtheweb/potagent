@@ -58,6 +58,7 @@ class RowMeta:
     code_block_id: str | None = None
     copy_span: tuple[int, int] | None = None
     tool_toggle_span: tuple[int, int] | None = None
+    todo_toggle_span: tuple[int, int] | None = None
 
 
 def clip_selection_start(sel: Selection, last_row: int, cols: int) -> Selection:

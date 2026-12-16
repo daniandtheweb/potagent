@@ -80,6 +80,12 @@ def toggle_tool(tui: InlineTUI, block_id: str) -> None:
                 tui._toggled_stream_tools.add(block_id)
 
 
+def toggle_todo(tui: InlineTUI) -> None:
+    """Toggle collapsed state for the footer todo list."""
+    with tui._render_lock:
+        tui._todos_collapsed = not tui._todos_collapsed
+
+
 def _copy_rows(
     tui: InlineTUI, plain_rows: list[str], meta: list[RowMeta], sel: Selection
 ) -> None:
@@ -203,6 +209,14 @@ def _handle_meta_click(tui: InlineTUI, row: int, col: int, now: float) -> bool:
         and meta_row.tool_toggle_span[0] <= col <= meta_row.tool_toggle_span[1]
     ):
         toggle_tool(tui, meta_row.code_block_id)
+        _clear_click_selection(tui)
+        return True
+
+    if (
+        meta_row.todo_toggle_span is not None
+        and meta_row.todo_toggle_span[0] <= col <= meta_row.todo_toggle_span[1]
+    ):
+        toggle_todo(tui)
         _clear_click_selection(tui)
         return True
 

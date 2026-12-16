@@ -195,3 +195,35 @@ def test_place_overlay_centres_the_box_in_the_chat_area() -> None:
     # A box bigger than the space starts at the top left corner.
     assert place_overlay(30, 100, cols=80, chat_height=20) == (0, 0)
     assert place_overlay(4, 20, cols=80, chat_height=0) == (0, 30)
+
+
+def test_full_screen_preserves_and_slices_bottom_meta() -> None:
+    top_meta = RowMeta(todo_toggle_span=(0, 39))
+    bottom_lines = ["todo_top", "todo_body", "todo_bot", "prompt", "status"]
+    bottom_meta = [top_meta, RowMeta(), RowMeta(), RowMeta(), RowMeta()]
+
+    _frame, _offset, _plain, frame_meta = render_full_screen(
+        ["chat 0", "chat 1"],
+        bottom_lines,
+        bottom_cursor_row=3,
+        bottom_cursor_col=1,
+        cols=40,
+        rows=8,
+        bottom_meta=bottom_meta,
+    )
+    assert len(frame_meta) == 8
+    assert frame_meta[3] == top_meta
+    assert all(m == RowMeta() for m in frame_meta[4:])
+
+    # When bottom_lines exceeds screen rows, bottom_meta slices from the tail too.
+    prompt_meta = RowMeta(todo_toggle_span=(1, 10))
+    _frame, _offset, _plain, clipped_meta = render_full_screen(
+        [],
+        bottom_lines,
+        bottom_cursor_row=3,
+        bottom_cursor_col=1,
+        cols=40,
+        rows=2,
+        bottom_meta=[top_meta, RowMeta(), RowMeta(), prompt_meta, RowMeta()],
+    )
+    assert clipped_meta == [prompt_meta, RowMeta()]

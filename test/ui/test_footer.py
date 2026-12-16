@@ -24,10 +24,11 @@ from potagent.ui.footer import (
     render_todo_list,
 )
 from potagent.ui.prompt import PromptBuffer
+from potagent.ui.selection import RowMeta
 
 
 def test_render_todo_list_and_windowing() -> None:
-    assert render_todo_list([], width=80, use_color=False) == []
+    assert render_todo_list([], width=80, use_color=False) == ([], [])
 
     items = [
         TodoItem("Inspect workspace layout", "done"),
@@ -36,10 +37,13 @@ def test_render_todo_list_and_windowing() -> None:
         TodoItem("Fix lint warning", "failed"),
         TodoItem("Optional tweak", "skipped"),
     ]
-    lines = render_todo_list(
+    lines, metas = render_todo_list(
         items, width=64, max_visible=8, spinner_char="⠙", active=True, use_color=False
     )
+    assert "▾" in lines[0]
     assert "Tasks (1/5 done)" in lines[0]
+    assert metas[0] == RowMeta(todo_toggle_span=(0, 63))
+    assert all(m.todo_toggle_span is None for m in metas[1:])
     joined = "\n".join(lines)
     assert "✓ Inspect workspace layout" in joined
     assert "⠙ Update tool implementations" in joined
@@ -55,24 +59,86 @@ def test_render_todo_list_and_windowing() -> None:
         TodoItem("Active step 7", "in_progress"),
         *[TodoItem(f"Pending step {i}", "pending") for i in range(8, 12)],
     ]
-    win_lines = render_todo_list(
+    win_lines, win_metas = render_todo_list(
         many, width=56, max_visible=5, active=False, use_color=False
     )
     win_txt = "\n".join(win_lines)
     assert "Tasks (6/11 done · 5/11 shown)" in win_lines[0]
+    assert win_metas[0].todo_toggle_span == (0, 55)
     assert "▸ Active step 7" in win_txt
     for line in win_lines:
         assert display_width(line) <= 56
 
     # Todo items stay on one row each.
-    lines = render_todo_list(
+    lines, metas = render_todo_list(
         [TodoItem(content="step one\nsecond\tline", status="pending")],
         width=40,
         use_color=False,
     )
     assert len(lines) == 3
+    assert len(metas) == 3
     assert all("\n" not in ln and display_width(ln) == 40 for ln in lines)
     assert "step one second line" in lines[1]
+
+
+def test_render_todo_list_collapsed() -> None:
+    items = [
+        TodoItem("Inspect workspace layout", "done"),
+        TodoItem("Update tool implementations", "in_progress"),
+        TodoItem("Add unit tests", "pending"),
+        TodoItem("Fix lint warning", "failed"),
+        TodoItem("Optional tweak", "skipped"),
+    ]
+    lines, metas = render_todo_list(
+        items,
+        width=64,
+        spinner_char="⠙",
+        active=True,
+        use_color=False,
+        collapsed=True,
+    )
+    assert len(lines) == 1
+    assert metas == [RowMeta(todo_toggle_span=(0, 63))]
+    assert lines[0].startswith(" ▸ Tasks (1/5 done) · ⠙ Update tool implementations")
+    assert display_width(lines[0]) <= 64
+
+    idle_lines, _ = render_todo_list(
+        items,
+        width=64,
+        active=False,
+        use_color=False,
+        collapsed=True,
+    )
+    assert idle_lines[0].startswith(
+        " ▸ Tasks (1/5 done) · ▸ Update tool implementations"
+    )
+
+    # Falls back to first pending item when nothing is in_progress.
+    pending_only = [
+        TodoItem("Step one", "done"),
+        TodoItem("Next pending\nitem", "pending"),
+    ]
+    p_lines, _ = render_todo_list(
+        pending_only, width=64, use_color=False, collapsed=True
+    )
+    assert p_lines[0] == " ▸ Tasks (1/2 done) · ○ Next pending item"
+
+    # When all tasks are finished, omits the trailing separator and task preview.
+    finished = [
+        TodoItem("Step one", "done"),
+        TodoItem("Step two", "skipped"),
+    ]
+    f_lines, _ = render_todo_list(finished, width=64, use_color=False, collapsed=True)
+    assert f_lines[0] == " ▸ Tasks (1/2 done)"
+    assert "·" not in f_lines[0]
+
+    # Narrow widths never overflow box_w.
+    narrow_lines, narrow_metas = render_todo_list(
+        items, width=20, active=True, use_color=False, collapsed=True
+    )
+    assert len(narrow_lines) == 1
+    assert narrow_metas == [RowMeta(todo_toggle_span=(0, 19))]
+    assert display_width(narrow_lines[0]) <= 20
 
 
 def test_prompt_box_notice_cursor_and_width() -> None:

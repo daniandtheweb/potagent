@@ -7,8 +7,10 @@ import io
 from potagent.config import Config
 from potagent.providers.events import StreamDone, TextDelta, ToolCallDelta
 from potagent.providers.llamacpp.client import LlamaClient
+from potagent.tools.spec import TodoItem
 from potagent.tui.app import InlineTUI
 from potagent.tui.mouse import handle_mouse
+from potagent.tui.overlays.base import InfoPanel
 from potagent.ui.ansi import (
     CYAN,
     GREEN,
@@ -536,3 +538,66 @@ def test_dragging_a_selection_to_the_top_scrolls_and_keeps_selecting() -> None:
         tui._handle_mouse(f"<0;3;{chat_height}m")
         tui._autoscrolled_at = 0.0
         assert not autoscroll_selection(tui)
+
+
+def test_click_todo_top_toggles_collapsed() -> None:
+    with _mock_server("single") as (url, _state):
+        client = LlamaClient(url)
+        tui = InlineTUI(
+            config=Config(server_url=url),
+            client=client,
+            server=client.detect_server(),
+            models=client.list_models(),
+            active_model="qwen-local",
+            n_ctx=16384,
+            out=io.StringIO(),
+            size_fn=lambda: (80, 24),
+            clipboard_fn=lambda _t: None,
+        )
+        tui._todos = [
+            TodoItem("Inspect repo", "done"),
+            TodoItem("Build feature", "in_progress"),
+            TodoItem("Write tests", "pending"),
+            TodoItem("Run checks", "pending"),
+        ]
+        tui._draw_footer()
+
+        expanded_chat_height = tui._chat_height
+        top_row = next(
+            i for i, ln in enumerate(tui._last_frame_plain) if "Tasks (1/4 done)" in ln
+        )
+        assert "▾" in tui._last_frame_plain[top_row]
+        assert any("Write tests" in ln for ln in tui._last_frame_plain)
+
+        # Clicking anywhere on the top border row (near the right edge) shrinks it.
+        assert tui._handle_mouse(f"<0;75;{top_row + 1}M") is True
+        assert tui._todos_collapsed is True
+        tui._draw_footer()
+
+        assert tui._chat_height > expanded_chat_height
+        bar_row = next(
+            i for i, ln in enumerate(tui._last_frame_plain) if "Tasks (1/4 done)" in ln
+        )
+        assert "▸" in tui._last_frame_plain[bar_row]
+        assert "Build feature" in tui._last_frame_plain[bar_row]
+        assert all("Write tests" not in ln for ln in tui._last_frame_plain)
+
+        # Alt-click does not toggle.
+        assert tui._handle_mouse(f"<8;75;{bar_row + 1}M") is True
+        assert tui._todos_collapsed is True
+
+        # Clicking while a modal overlay is open does not toggle.
+        tui._overlay = InfoPanel("Info", "Overlay body", copied=lambda: False)
+        tui._overlay_rect = (2, 5, 6, 40)
+        assert tui._handle_mouse(f"<0;75;{bar_row + 1}M") is False
+        assert tui._todos_collapsed is True
+        tui._overlay = None
+        tui._overlay_rect = None
+
+        # Clicking anywhere on the compact bar expands it back.
+        assert tui._handle_mouse(f"<0;75;{bar_row + 1}M") is True
+        assert tui._todos_collapsed is False
+        tui._draw_footer()
+
+        assert tui._chat_height == expanded_chat_height
+        assert any("Write tests" in ln for ln in tui._last_frame_plain)

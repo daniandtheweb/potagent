@@ -54,6 +54,7 @@ def start_new_session(tui: InlineTUI) -> None:
         tui._chat_entries.clear()
         tui._next_entry_id = 1
         tui._todos.clear()
+        tui._todos_collapsed = False
         tui._tools.clear_todos()
         tui._reset_view_caches()
         tui._init_banner()

@@ -636,6 +636,8 @@ def render_frame(
     c_row: int,
     c_col: int,
     menu_lines: Sequence[str] = (),
+    *,
+    bottom_meta: Sequence[RowMeta] | None = None,
 ) -> None:
     """
     Render and flush a full terminal frame safely under the render lock.
@@ -673,6 +675,7 @@ def render_frame(
             scroll_offset=tui._scroll_offset,
             selection=selection,
             chat_meta=chat_meta,
+            bottom_meta=list(bottom_meta) if bottom_meta is not None else None,
             overlay=overlay_frame(tui, cols, chat_height)
             or _menu_overlay(menu_lines, chat_height),
         )
@@ -728,16 +731,18 @@ def draw_footer(tui: InlineTUI) -> None:
     use_color = tui._use_color
     with tui._render_lock:
         todos_snap = list(tui._todos)
+        todos_collapsed = tui._todos_collapsed
         spin = SPINNER_FRAMES[tui._activity_tick % len(SPINNER_FRAMES)]
         is_active = tui._active_activity is not None
 
-    todo_lines = render_todo_list(
+    todo_lines, todo_metas = render_todo_list(
         todos_snap,
         width=cols,
         max_visible=max(2, min(8, rows // 4)),
         spinner_char=spin,
         active=is_active,
         use_color=use_color,
+        collapsed=todos_collapsed,
     )
     items = active_completions(tui)
     menu_lines = render_command_menu(
@@ -758,8 +763,13 @@ def draw_footer(tui: InlineTUI) -> None:
         tui._build_status_bar(), width=cols, use_color=use_color
     )
     lines = [*todo_lines, *box_lines, *status_lines]
+    bottom_meta = [
+        *todo_metas,
+        *(RowMeta() for _ in box_lines),
+        *(RowMeta() for _ in status_lines),
+    ]
     c_row = len(todo_lines) + box_row
-    tui._render_frame(lines, c_row, c_col, menu_lines)
+    tui._render_frame(lines, c_row, c_col, menu_lines, bottom_meta=bottom_meta)
 
 
 def finalize_stream_code_blocks(
