@@ -41,6 +41,14 @@ from potagent.providers.types import (
     ThinkingCaps,
 )
 from potagent.sessions import LoadedSession, SessionRecorder, TurnProgress
+from potagent.skills import (
+    SkillError,
+    SkillScan,
+    collapse_skill_block,
+    expand_skill_command,
+    load_skills,
+    skill_dirs,
+)
 from potagent.tools.formatting import format_tool_args_lines
 from potagent.tools.registry import build_default_registry
 from potagent.tree import ChatEntry, ConversationTree, TreeNode, summarize_turn
@@ -63,6 +71,7 @@ class SessionState:
     vision: bool | None = None
     session: SessionRecorder | None = None
     tree: ConversationTree | None = None
+    skills: SkillScan = field(default_factory=SkillScan)
 
 
 def _format_usage_line(
@@ -122,9 +131,10 @@ class _TurnRunner:
         images: Sequence[ImageAttachment] = (),
     ) -> None:
         self.state = state
-        self.user_text, self.user_content = _attach_images(
-            state.messages, user_text, images
-        )
+        shown, self.user_content = _attach_images(state.messages, user_text, images)
+        # A /skill:name prompt sends the skill's instructions but shows only
+        # the command
+        self.user_text = collapse_skill_block(shown)
         self.turn_start = time.monotonic()
         self.msg_start_len = len(state.messages)
         self.is_tty = sys.stdout.isatty()
@@ -453,6 +463,7 @@ class _TurnRunner:
                 auto_compact=state.config.auto_compact,
                 compact_threshold=state.config.compact_threshold,
                 vision=state.vision,
+                skills=state.skills.skills,
             ):
                 self._handle_event(event)
                 if isinstance(event, ToolCallStarted):
@@ -491,7 +502,12 @@ def run_turn(
     images: Sequence[ImageAttachment] = (),
 ) -> bool:
     """Send a user turn, run agent tool calls if any, and save history."""
-    return _TurnRunner(state, user_text, images).run()
+    try:
+        prompt_text = expand_skill_command(user_text, state.skills)
+    except SkillError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return False
+    return _TurnRunner(state, prompt_text, images).run()
 
 
 def connect_and_init(
@@ -508,6 +524,9 @@ def connect_and_init(
     n_ctx = props.n_ctx if props is not None else None
     thinking_caps = props.thinking_caps if props is not None else ThinkingCaps()
     vision = props.vision if props is not None else None
+    skills = load_skills(skill_dirs(cfg.workspace, cfg.user_skills_dir))
+    for warning in skills.warnings:
+        print(f"Warning: skill {warning}", file=sys.stderr)
     if initial_session is not None:
         tree = initial_session.tree
         cur = tree.get(tree.current_id) or tree.nodes[0]
@@ -543,4 +562,5 @@ def connect_and_init(
         vision=vision,
         session=session,
         tree=tree,
+        skills=skills,
     )

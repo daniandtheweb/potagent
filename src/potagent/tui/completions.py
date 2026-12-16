@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from potagent.config import VALID_THINKING_EFFORTS
 from potagent.providers.models import sort_models
 from potagent.providers.types import ModelInfo, ThinkingCaps
 from potagent.sessions import SessionSummary, format_relative_time
+from potagent.skills import SKILL_COMMAND, Skill, is_skill_command
 from potagent.tree import ConversationTree
 from potagent.ui.ansi import truncate_display
 from potagent.ui.footer import CompletionItem
@@ -102,6 +104,12 @@ SLASH_COMMANDS: tuple[SlashCommand, ...] = (
     ),
     SlashCommand("/new", "", "Alias of /clear"),
     SlashCommand("/todo", "[clear]", "Show or clear the active task todo list"),
+    SlashCommand(
+        SKILL_COMMAND,
+        "<name> [request]",
+        "Send a skill's instructions, with an optional request",
+    ),
+    SlashCommand("/reload", "", "Scan the skill folders again"),
     SlashCommand("/compact", "[focus]", "Compact conversation history into a summary"),
     SlashCommand(
         "/context",
@@ -156,6 +164,8 @@ def available_effort_levels(caps: ThinkingCaps | None) -> tuple[str, ...]:
 def argument_hint(text: str) -> str:
     """The arguments of the command in text, such as "[id|#]", or ""."""
     name = text.split(" ", 1)[0].lower()
+    if is_skill_command(name):
+        return "[request]"
     for cmd in SLASH_COMMANDS:
         if name == cmd.name or name in cmd.aliases:
             return cmd.args
@@ -169,8 +179,11 @@ def accepted_text(item: CompletionItem) -> str:
     goes on to show them.
     """
     text = item.insert_text
-    if " " in text:
+    # "/skill:" goes on to the skill names; a skill name to its request
+    if " " in text or text == SKILL_COMMAND:
         return text
+    if is_skill_command(text):
+        return f"{text} "
     for cmd in SLASH_COMMANDS:
         if cmd.name == text and cmd.args:
             return f"{text} "
@@ -199,8 +212,11 @@ def _complete_slash_names(
     *,
     router_mode: bool,
     thinking_caps: ThinkingCaps | None,
+    skills: Sequence[Skill],
 ) -> list[CompletionItem]:
     needle = prompt_text.lower()
+    if is_skill_command(needle):
+        return _complete_skill_names(needle, skills)
     items: list[CompletionItem] = []
     for cmd in SLASH_COMMANDS:
         if cmd.name == "/unload" and not router_mode:
@@ -214,6 +230,18 @@ def _complete_slash_names(
             detail = cmd.description
         items.append(CompletionItem(insert_text=cmd.name, label=lbl, detail=detail))
     return items
+
+
+def _complete_skill_names(needle: str, skills: Sequence[Skill]) -> list[CompletionItem]:
+    return [
+        CompletionItem(
+            insert_text=f"{SKILL_COMMAND}{skill.name}",
+            label=f"{SKILL_COMMAND}{skill.name}",
+            detail=skill.description,
+        )
+        for skill in skills
+        if f"{SKILL_COMMAND}{skill.name}".startswith(needle)
+    ]
 
 
 def _complete_model_cmd(
@@ -522,14 +550,18 @@ def get_completions(
     thinking_caps: ThinkingCaps | None = None,
     tree: ConversationTree | None = None,
     sessions: list[SessionSummary] | None = None,
+    skills: Sequence[Skill] = (),
 ) -> list[CompletionItem]:
-    """Return matching slash command, session, tree, thinking, or model items."""
+    """Return matching slash command, skill, session, tree, thinking, or model items."""
     if not prompt_text.startswith("/") or "\n" in prompt_text:
         return []
 
     if " " not in prompt_text:
         return _complete_slash_names(
-            prompt_text, router_mode=router_mode, thinking_caps=thinking_caps
+            prompt_text,
+            router_mode=router_mode,
+            thinking_caps=thinking_caps,
+            skills=skills,
         )
 
     cmd_prefix, arg = prompt_text.split(" ", 1)

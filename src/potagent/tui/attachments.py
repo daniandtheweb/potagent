@@ -16,6 +16,7 @@ from potagent.images import (
     sniff_image_mime,
     split_user_content,
 )
+from potagent.skills import collapse_skill_block
 from potagent.ui.prompt import image_chip, sanitize_prompt_text, split_image_chips
 
 if TYPE_CHECKING:
@@ -99,7 +100,9 @@ def prompt_text_from_content(tui: InlineTUI, content: Any) -> str:
     out: list[str] = []
     for part in split_user_content(content):
         if isinstance(part, str):
-            out.append(sanitize_prompt_text(part))
+            # A skill's instructions sit at the start, before any image
+            text = part if out else collapse_skill_block(part)
+            out.append(sanitize_prompt_text(text))
             continue
         number, image = part
         if tui._images.get(number, image) != image:

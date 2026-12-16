@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -27,6 +27,7 @@ from potagent.providers.events import (
 )
 from potagent.providers.llamacpp.client import LlamaClient
 from potagent.providers.types import LlamaAPIError, StreamCancel
+from potagent.skills import Skill, skills_prompt_section
 from potagent.tools.registry import ToolRegistry
 from potagent.tools.spec import TodoItem, ToolExecutionResult
 
@@ -179,8 +180,9 @@ def _compose_system_prompt(
     registry: ToolRegistry | None,
     user_txt: str | None,
     project: tuple[Path, str] | None,
+    skills: Sequence[Skill] = (),
 ) -> str:
-    """Assemble built-in prompt, tool guidance, and user/project instructions."""
+    """Assemble built-in prompt, tool guidance, skills, and instructions files."""
     parts = [
         BUILTIN_PROMPT.strip(),
         f"Active workspace directory: {workspace.resolve()}",
@@ -191,6 +193,9 @@ def _compose_system_prompt(
         if guidelines:
             bullets = "\n".join(f"- {g}" for g in guidelines)
             parts.append(f"# Tool Usage\n{bullets}")
+        # Skills are read with read_file, so they come with the tools
+        if skills_section := skills_prompt_section(skills):
+            parts.append(skills_section)
 
     if user_txt:
         parts.append(f"# User Instructions\n{user_txt}")
@@ -209,8 +214,9 @@ def default_system_prompt(
     agents_file: Path | None = None,
     project_agents_file: Path | None = None,
     project_claude_file: Path | None = None,
+    skills: Sequence[Skill] = (),
 ) -> str:
-    """Compose the built-in prompt, tool guidance, and user/project instructions."""
+    """Compose the built-in prompt, tool guidance, skills, and instructions files."""
     return _compose_system_prompt(
         workspace,
         registry=registry,
@@ -218,6 +224,7 @@ def default_system_prompt(
         project=resolve_project_instructions(
             project_agents_file, project_claude_file, agents_file=agents_file
         ),
+        skills=skills,
     )
 
 
@@ -230,6 +237,7 @@ def implicit_system_prompt(
     agents_file: Path | None = None,
     project_agents_file: Path | None = None,
     project_claude_file: Path | None = None,
+    skills: Sequence[Skill] = (),
 ) -> str | None:
     """Return the system prompt prepended to a request, or None if none is.
 
@@ -251,6 +259,7 @@ def implicit_system_prompt(
         registry=registry if tools_enabled else None,
         user_txt=user_txt,
         project=project,
+        skills=skills,
     )
 
 
@@ -363,6 +372,7 @@ class _AgentTurnRunner:
         keep_recent_ratio: float = DEFAULT_KEEP_RECENT_RATIO,
         on_tool_output: Callable[[ToolCall, str], None] | None = None,
         vision: bool | None = None,
+        skills: Sequence[Skill] = (),
     ) -> None:
         self.client = client
         self.messages = messages
@@ -383,6 +393,7 @@ class _AgentTurnRunner:
         self.keep_recent_ratio = keep_recent_ratio
         self.on_tool_output = on_tool_output
         self.vision = vision
+        self.skills = skills
 
         self._tool_schemas = registry.schemas() if registry is not None else []
         self._sys_prefix = self._build_system_prefix()
@@ -403,6 +414,7 @@ class _AgentTurnRunner:
             agents_file=self.agents_file,
             project_agents_file=self.project_agents_file,
             project_claude_file=self.project_claude_file,
+            skills=self.skills,
         )
         return [{"role": "system", "content": content}] if content else []
 
@@ -677,6 +689,7 @@ def run_agent_turn(
     keep_recent_ratio: float = DEFAULT_KEEP_RECENT_RATIO,
     on_tool_output: Callable[[ToolCall, str], None] | None = None,
     vision: bool | None = None,
+    skills: Sequence[Skill] = (),
 ) -> Iterator[AgentEvent]:
     """Run LLM + tool-call iterations until completion or cancellation."""
     yield from _AgentTurnRunner(
@@ -699,4 +712,5 @@ def run_agent_turn(
         keep_recent_ratio=keep_recent_ratio,
         on_tool_output=on_tool_output,
         vision=vision,
+        skills=skills,
     ).run()

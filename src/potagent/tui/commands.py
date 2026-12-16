@@ -271,6 +271,15 @@ def _cmd_unload(tui: InlineTUI, arg: str, _next_key: KeyReader) -> None:
         tui._append_chat(tui._c(RED, f"[error] {exc}"), "")
 
 
+def _cmd_reload(tui: InlineTUI, _arg: str, _next_key: KeyReader) -> None:
+    tui._skills = tui._scan_skills()
+    count = len(tui._skills.skills)
+    tui._append_chat(tui._c(DIM, f"Reloaded {count} skill{'' if count == 1 else 's'}."))
+    tui._show_skill_warnings()
+    if not tui._skills.warnings:
+        tui._append_chat("")
+
+
 def _cmd_model(tui: InlineTUI, arg: str, next_key: KeyReader) -> None:
     if tui.server.mode != "router":
         ctx = f" (ctx {tui.n_ctx:,})" if tui.n_ctx else ""
@@ -319,6 +328,7 @@ _COMMANDS: dict[str, Callable[[InlineTUI, str, KeyReader], None]] = {
     "/sessions": _cmd_resume,
     "/tree": _cmd_tree,
     "/model": _cmd_model,
+    "/reload": _cmd_reload,
 }
 
 

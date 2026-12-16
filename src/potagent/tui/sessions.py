@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from potagent.images import message_text
 from potagent.sessions import LoadedSession, SessionRecorder, load_session
+from potagent.skills import collapse_skill_block
 from potagent.tools.todo.todo_write import todos_from_messages
 from potagent.tree import ConversationTree, TreeNode, summarize_text
 from potagent.tui.attachments import prompt_text_from_content
@@ -128,7 +129,7 @@ def _sent_user_content(tui: InlineTUI, user_node: TreeNode) -> list[Any] | None:
     if (
         msg.get("role") != "user"
         or not isinstance(content, list)
-        or message_text(msg) != user_node.user_text
+        or collapse_skill_block(message_text(msg)) != user_node.user_text
     ):
         return None
     return content

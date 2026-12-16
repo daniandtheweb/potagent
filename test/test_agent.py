@@ -31,6 +31,7 @@ from potagent.providers.events import (
     UsageStats,
 )
 from potagent.providers.types import LlamaAPIError, StreamCancel
+from potagent.skills import Skill
 from potagent.tools.registry import build_default_registry
 
 
@@ -900,3 +901,25 @@ def test_image_read_by_a_tool_is_shown_only_to_a_vision_model(tmp_path: Path) ->
 
     hidden = f"{label}\n[not shown: this model has no vision support]"
     assert run(False) == (hidden, hidden)
+
+
+def test_default_system_prompt_lists_skills_with_the_tools(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    user_md = tmp_path / "user_AGENTS.md"
+    user_md.write_text("Global user rule.", encoding="utf-8")
+    skill = Skill("demo", "Demo skill.", tmp_path / "demo" / "SKILL.md")
+
+    prompt = default_system_prompt(
+        ws,
+        registry=build_default_registry(ws),
+        agents_file=user_md,
+        skills=[skill],
+    )
+
+    assert f"- demo: Demo skill. ({skill.path})" in prompt
+    tools_at = prompt.index("# Tool Usage")
+    skills_at = prompt.index("# Skills")
+    assert tools_at < skills_at < prompt.index("# User Instructions")
+    # Skills are read with read_file: without tools they are not listed
+    assert "# Skills" not in default_system_prompt(ws, skills=[skill])

@@ -228,7 +228,7 @@ def test_thinking_completions_adapt_to_server_caps() -> None:
     ] == ["/tools on", "/tools off"]
     assert [
         c.insert_text for c in get_completions("/re", models=models, router_mode=False)
-    ] == ["/readonly", "/resume"]
+    ] == ["/readonly", "/resume", "/reload"]
     assert [
         c.insert_text
         for c in get_completions("/readonly ", models=models, router_mode=False)

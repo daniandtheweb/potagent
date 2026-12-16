@@ -19,6 +19,14 @@ class GitInfo:
     detached: bool = False
 
 
+def find_git_root(start: Path) -> Path | None:
+    """The nearest folder from start upwards that holds a .git entry."""
+    for folder in (start, *start.parents):
+        if (folder / ".git").exists():
+            return folder
+    return None
+
+
 def _find_git_dir(start: Path) -> Path | None:
     try:
         for candidate in (start, *start.parents):
@@ -125,6 +133,8 @@ class AppPaths:
     project_config_file: Path
     project_agents_file: Path
     project_claude_file: Path
+    # The Agent Skills standard location, shared with other harnesses
+    user_skills_dir: Path
 
 
 def resolve_paths(
@@ -190,4 +200,5 @@ def resolve_paths(
         project_config_file=ws / ".potagent.toml",
         project_agents_file=ws / "AGENTS.md",
         project_claude_file=ws / "CLAUDE.md",
+        user_skills_dir=Path.home() / ".agents" / "skills",
     )

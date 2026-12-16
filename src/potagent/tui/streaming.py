@@ -36,6 +36,7 @@ from potagent.providers.llamacpp.thinking import (
 from potagent.providers.models import model_vision
 from potagent.providers.types import LlamaError, StreamCancel
 from potagent.sessions import TurnProgress
+from potagent.skills import SkillError, collapse_skill_block, expand_skill_command
 from potagent.tools.formatting import format_tool_args_preview
 from potagent.tools.todo.todo_write import is_finished
 from potagent.tree import ChatEntry, TreeNode, summarize_turn
@@ -269,10 +270,13 @@ def run_compact(tui: InlineTUI, *, focus: str = "", poll_stdin: bool = False) ->
 class _StreamTurnRunner:
     """Coordinates a single TUI user turn across worker streaming and frame draws."""
 
-    def __init__(self, tui: InlineTUI, user_text: str, *, poll_stdin: bool) -> None:
+    def __init__(self, tui: InlineTUI, prompt_text: str, *, poll_stdin: bool) -> None:
         self.tui = tui
-        # The prompt as shown ("[Image #1]" for a chip) and as sent
-        self.user_text, self._user_content = resolve_prompt(tui, user_text)
+        # The prompt as shown ("[Image #1]" for a chip) and as sent. A
+        # /skill:name prompt sends the skill's instructions but shows only
+        # the command.
+        shown, self._user_content = resolve_prompt(tui, prompt_text)
+        self.user_text = collapse_skill_block(shown)
         self.poll_stdin = poll_stdin
 
         self._cancel = StreamCancel()
@@ -608,6 +612,7 @@ class _StreamTurnRunner:
                 compact_threshold=tui.config.compact_threshold,
                 on_tool_output=self._on_tool_output,
                 vision=tui.vision,
+                skills=tui._skills.skills,
             ):
                 if self._handle_event(event):
                     self._on_stream_chunk()
@@ -847,4 +852,9 @@ class _StreamTurnRunner:
 
 def run_stream_turn(tui: InlineTUI, user_text: str, *, poll_stdin: bool) -> None:
     """Run one interactive assistant/tool turn and record it in tree & session."""
-    _StreamTurnRunner(tui, user_text, poll_stdin=poll_stdin).run()
+    try:
+        prompt_text = expand_skill_command(user_text, tui._skills)
+    except SkillError as exc:
+        tui._append_chat(tui._c(RED, str(exc)), "")
+        return
+    _StreamTurnRunner(tui, prompt_text, poll_stdin=poll_stdin).run()

@@ -59,7 +59,7 @@ potagent -p "What is in this screenshot?" -i shot.png
 
 Run `potagent --help` for all CLI flags (`--api-key`, `-d/--dir`, `--no-tools`, `--read-only`, `--no-web`, `--no-auto-compact`, `--no-reasoning`).
 
-Inside the TUI, type `/help` for slash commands (`/model`, `/thinking`, `/tree`, `/resume`, `/tools`, `/readonly`, `/compact`, `/context`, `/todo`, `/config`, `/props`, `/clear`, `/exit`). Keybindings: `Enter` send, `Ctrl+J` newline, `Ctrl+V` paste clipboard image, `Tab` complete, `Esc` interrupt, `Ctrl+L` new session, `Ctrl+C` ×2 / `Ctrl+D` quit, `PgUp`/`PgDn` scroll.
+Inside the TUI, type `/help` for slash commands (`/model`, `/thinking`, `/tree`, `/resume`, `/tools`, `/readonly`, `/compact`, `/context`, `/todo`, `/skill:name`, `/reload`, `/config`, `/props`, `/clear`, `/exit`). Keybindings: `Enter` send, `Ctrl+J` newline, `Ctrl+V` paste clipboard image, `Tab` complete, `Esc` interrupt, `Ctrl+L` new session, `Ctrl+C` ×2 / `Ctrl+D` quit, `PgUp`/`PgDn` scroll.
 
 ## Tools
 
@@ -84,7 +84,8 @@ On first run, Potagent creates a starter `config.toml` (with a refreshed `.bak` 
 | Portable | `$POTAGENT_HOME/config/` | `$POTAGENT_HOME/data/sessions/` |
 
 - **Workspace overrides:** optional `<workspace>/.potagent.toml`, plus `<workspace>/AGENTS.md` (or `CLAUDE.md` as a fallback) loaded as project instructions.
-- **System prompt:** the built-in instructions, dynamic tool-usage rules from the active tools, an optional config-level `AGENTS.md` (user instructions), and an optional workspace `AGENTS.md`/`CLAUDE.md` (project instructions) — each section omitted when empty.
+- **Skills:** [Agent Skills](https://agentskills.io/specification) from `~/.agents/skills/` and `.agents/skills/` (workspace up to the git root); the model picks them by description, or run one with `/skill:name`.
+- **System prompt:** the built-in instructions, dynamic tool-usage rules from the active tools, the available skills, an optional config-level `AGENTS.md` (user instructions), and an optional workspace `AGENTS.md`/`CLAUDE.md` (project instructions) — each section omitted when empty.
 - **Environment variables:** `POTAGENT_URL` (or `LLAMA_SERVER_URL`), `POTAGENT_MODEL`, `POTAGENT_API_KEY`, `POTAGENT_SYSTEM_PROMPT`, `POTAGENT_AUTO_COMPACT`, `POTAGENT_COMPACT_THRESHOLD`, `POTAGENT_THINKING`, `POTAGENT_THINKING_EFFORT`, `POTAGENT_PRESERVE_THINKING`, `POTAGENT_WEB`, `POTAGENT_READ_ONLY`, `POTAGENT_CHECKPOINT_INTERVAL`, `POTAGENT_HOME`.
 - **Resuming:** on exit, Potagent prints `potagent --resume <session-uuid>`. Use `/tree` to browse branches, rewind, or fork.
 

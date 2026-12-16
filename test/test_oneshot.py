@@ -29,6 +29,7 @@ from potagent.providers.types import (
     ThinkingCaps,
 )
 from potagent.sessions import SessionRecorder, load_session
+from potagent.skills import load_skills
 from potagent.tools.spec import TodoItem
 from potagent.tree import ConversationTree
 
@@ -563,3 +564,56 @@ def test_run_turn_saves_before_each_tool_runs(
     capsys.readouterr()
     assert seen == [["user", "assistant", "tool"]]
     assert not pending.exists()
+
+
+def test_run_turn_expands_skill_commands(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+    folder = Path(str(tmp_path)) / "skills" / "demo"
+    folder.mkdir(parents=True)
+    (folder / "SKILL.md").write_text(
+        "---\nname: demo\ndescription: Demo.\n---\nSkill body.\n", encoding="utf-8"
+    )
+    state.skills = load_skills([folder.parent])
+    seen: list[dict[str, object]] = []
+
+    def _fake_agent(
+        _client: object, messages: list[dict[str, object]], **kwargs: object
+    ):
+        seen.append({"content": messages[-1]["content"], "skills": kwargs["skills"]})
+        yield AgentTurnDone(finish_reason="stop", steps=1, usage=None)
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fake_agent)
+    assert run_turn(state, "/skill:demo go") is True
+    capsys.readouterr()
+
+    content = seen[0]["content"]
+    assert isinstance(content, str)
+    assert content.startswith('<skill name="demo"')
+    assert "Skill body." in content
+    assert content.endswith("</skill>\n\ngo")
+    assert seen[0]["skills"] == state.skills.skills
+    # The chat shows what was typed, not the skill's instructions
+    assert state.tree is not None
+    cur = state.tree.get(state.tree.current_id)
+    assert cur is not None
+    assert cur.chat_entries[0].text == "/skill:demo go"
+
+
+def test_run_turn_unknown_skill_fails_before_sending(
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: object,
+) -> None:
+    state = _make_state(tmp_path)
+
+    def _fail(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("nothing should be sent")
+
+    monkeypatch.setattr("potagent.oneshot.run_agent_turn", _fail)
+    assert run_turn(state, "/skill:nope") is False
+    assert "Error: Unknown skill 'nope'." in capsys.readouterr().err
+    assert state.messages == []

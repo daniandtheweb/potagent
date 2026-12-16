@@ -143,6 +143,7 @@ class Config:
     agents_file: Path | None = None
     project_agents_file: Path | None = None
     project_claude_file: Path | None = None
+    user_skills_dir: Path | None = None
 
 
 def ensure_config_files(paths: AppPaths) -> None:
@@ -315,6 +316,7 @@ def load_config(
         agents_file=resolved.agents_file,
         project_agents_file=resolved.project_agents_file,
         project_claude_file=resolved.project_claude_file,
+        user_skills_dir=resolved.user_skills_dir,
     )
 
     _apply_mapping(cfg, _read_toml(resolved.config_file), base_dir=resolved.config_dir)

@@ -26,6 +26,7 @@ from potagent.sessions import (
     SessionSummary,
     load_session,
 )
+from potagent.skills import SkillScan, is_skill_command, load_skills, skill_dirs
 from potagent.tools.registry import build_default_registry
 from potagent.tools.spec import TodoItem
 from potagent.tree import ChatEntry, ConversationTree
@@ -214,6 +215,8 @@ class InlineTUI:
             read_only=config.read_only,
         )
         self._tools_enabled = config.enable_tools
+        # Scanned once here and again on /reload
+        self._skills: SkillScan = self._scan_skills()
         self._todos: list[TodoItem] = []
         self._streaming_tool_calls: list[tuple[str, str]] = []
         self._toggled_stream_tools: set[str] = set()
@@ -225,6 +228,17 @@ class InlineTUI:
         self._render_lock = threading.RLock()
         self._git_info: GitInfo = detect_git_info(self.config.workspace)
         self._git_checked_at = time.monotonic()
+
+    def _scan_skills(self) -> SkillScan:
+        return load_skills(
+            skill_dirs(self.config.workspace, self.config.user_skills_dir)
+        )
+
+    def _show_skill_warnings(self) -> None:
+        for warning in self._skills.warnings:
+            self._append_chat(self._c(DIM, f"Skill {warning}"))
+        if self._skills.warnings:
+            self._append_chat("")
 
     def _c(self, code: str, text: str) -> str:
         return f"{code}{text}{RESET}" if self._use_color else text
@@ -461,6 +475,7 @@ class InlineTUI:
                 else self._initial_session
             )
             self._apply_loaded_session(loaded)
+        self._show_skill_warnings()
         if self._key_reader is not None:
             self._run_loop(self._key_reader, poll_stdin=False)
             return
@@ -621,7 +636,8 @@ class InlineTUI:
     ) -> bool:
         # Something sent goes back to the live end of the chat
         self._scroll_offset = 0
-        if submitted.startswith("/"):
+        # /skill:name is a prompt for the model, not a command
+        if submitted.startswith("/") and not is_skill_command(submitted):
             return self._handle_slash(submitted, next_key, poll_stdin=poll_stdin)
         if self._loading_model is not None:
             with self._render_lock:

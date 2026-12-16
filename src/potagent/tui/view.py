@@ -74,6 +74,7 @@ def implicit_system_prompt(tui: InlineTUI) -> str | None:
         agents_file=tui.config.agents_file,
         project_agents_file=tui.config.project_agents_file,
         project_claude_file=tui.config.project_claude_file,
+        skills=tui._skills.skills,
     )
 
 
@@ -545,6 +546,7 @@ def active_completions(tui: InlineTUI) -> list[CompletionItem]:
         thinking_caps=tui.thinking_caps,
         tree=tui._tree,
         sessions=sessions,
+        skills=tui._skills.skills,
     )
 
 
